@@ -4,6 +4,7 @@
  */
 
 export type UrgencyLevel = 'darurat' | 'segera' | 'terjadwal' | 'pantau_di_rumah';
+export type BpjsPreference = 'ya' | 'tidak' | 'lewati';
 
 export interface UrgencyMeta {
   level: UrgencyLevel;
@@ -35,6 +36,7 @@ export interface SymptomPayload {
   severity?: 'ringan' | 'sedang' | 'berat';
   accompanyingSymptoms?: string[];
   anxietyBefore?: number; // 1-5
+  bpjsPreference?: BpjsPreference;
   ageRange?: string;
   specialConditions?: string[];
   tonePreference?: 'santai' | 'formal';
@@ -61,7 +63,7 @@ export interface TriageResult {
 
 export interface ChatStep {
   step: number;
-  id: 'main_symptom' | 'duration' | 'severity' | 'accompanying' | 'anxiety';
+  id: 'main_symptom' | 'duration' | 'severity' | 'accompanying' | 'anxiety' | 'bpjs';
   question: string;
   helperText?: string;
   quickOptions?: string[];

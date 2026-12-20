@@ -1,37 +1,33 @@
 import { NextResponse } from 'next/server';
-import { DiaryEntry } from '@/types/user';
+import { authenticateRequest, unauthorized } from '@/lib/supabase/server';
 
-// Mock storage in-memory bila database Supabase belum terhubung
-const localDiaryStore: DiaryEntry[] = [
-  {
-    id: 'entry-1',
-    note: 'Sakit kepala mulai berkurang setelah istirahat siang dan minum air hangat.',
-    severity: 2,
-    symptoms: ['Sakit kepala'],
-    created_at: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
-  },
-];
+const noStore = { 'Cache-Control': 'no-store' };
 
-export async function GET() {
-  return NextResponse.json({ success: true, data: localDiaryStore });
+export async function GET(request: Request) {
+  const auth = await authenticateRequest(request);
+  if (!auth) return unauthorized();
+  const { data, error } = await auth.client.from('diary_entries')
+    .select('id,note,severity,created_at').eq('user_id', auth.user.id)
+    .order('created_at', { ascending: false });
+  if (error) return NextResponse.json({ error: 'Catatan belum bisa dimuat.' }, { status: 503, headers: noStore });
+  return NextResponse.json({ success: true, data }, { headers: noStore });
 }
 
 export async function POST(request: Request) {
   try {
+    const auth = await authenticateRequest(request);
+    if (!auth) return unauthorized();
     const body = await request.json();
-    const newEntry: DiaryEntry = {
-      id: `entry-${Date.now()}`,
-      note: body.note || 'Catatan gejala harian',
-      severity: body.severity ?? 3,
-      symptoms: body.symptoms || [],
-      created_at: new Date().toISOString(),
-    };
-
-    localDiaryStore.unshift(newEntry);
-
-    return NextResponse.json({ success: true, data: newEntry });
-  } catch (error) {
-    console.error('API /api/diary error:', error);
-    return NextResponse.json({ error: 'Gagal mencatat diary' }, { status: 500 });
+    const note = typeof body.note === 'string' ? body.note.trim() : '';
+    if (!note || note.length > 1000 || !Number.isInteger(body.severity) || body.severity < 1 || body.severity > 5) {
+      return NextResponse.json({ error: 'Catatan atau tingkat keparahan belum valid.' }, { status: 400, headers: noStore });
+    }
+    const { data, error } = await auth.client.from('diary_entries').insert({
+      user_id: auth.user.id, note, severity: body.severity,
+    }).select('id,note,severity,created_at').single();
+    if (error) return NextResponse.json({ error: 'Catatan belum tersimpan. Coba lagi.' }, { status: 503, headers: noStore });
+    return NextResponse.json({ success: true, data }, { headers: noStore });
+  } catch {
+    return NextResponse.json({ error: 'Gagal mencatat diary' }, { status: 500, headers: noStore });
   }
 }

@@ -1,20 +1,53 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { User, Session } from '@supabase/supabase-js';
+import React, { useCallback, useEffect, useState } from 'react';
+import type { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase/client';
-import { readProfileCache, saveProfileCache } from '@/lib/storage';
+import { clearProfileCache, readProfileCache, saveProfileCache } from '@/lib/storage';
+import { sanitizeRedirectPath } from '@/lib/auth/security';
+import { clearMemoryAccessToken, setMemoryAccessToken } from '@/lib/auth/tokenStore';
 import { UserProfile } from '@/types/user';
 import { AuthContext } from './AuthContextInstance';
+import { useFeedback } from './FeedbackContext';
+
+const OAUTH_FLASH_COOKIE = 'mv_oauth_flash';
+
+function consumeOAuthFlashCookie(): boolean {
+  if (typeof document === 'undefined') return false;
+  const hasFlash = document.cookie
+    .split(';')
+    .some((part) => part.trim().startsWith(`${OAUTH_FLASH_COOKIE}=1`));
+  if (hasFlash) {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${OAUTH_FLASH_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+  }
+  return hasFlash;
+}
+
+function buildClientSession(
+  user: User,
+  accessToken: string,
+  expiresAt?: number | null
+): Session {
+  // Refresh token sengaja tidak disimpan di state JS maupun localStorage (hanya di HttpOnly cookie).
+  return {
+    access_token: accessToken,
+    refresh_token: '',
+    token_type: 'bearer',
+    expires_in: 3600,
+    expires_at: typeof expiresAt === 'number' ? expiresAt : undefined,
+    user,
+  };
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const notify = useFeedback();
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const fetchProfile = async (userId: string) => {
-    // Tampilkan cache lokal dulu agar halaman tidak menunggu network.
+  const fetchProfile = useCallback(async (userId: string) => {
     const cached = readProfileCache<UserProfile>(userId);
     if (cached) setProfile(cached);
 
@@ -23,128 +56,208 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .from('profiles')
         .select('*')
         .eq('id', userId)
-        .single();
+        .maybeSingle();
 
       if (!error && data) {
         setProfile(data as UserProfile);
         saveProfileCache(userId, data);
       }
-    } catch (err) {
-      console.warn('Could not load profile from Supabase:', err);
+    } catch {
+      // Cache lokal tetap ditampilkan bila server sementara tidak terjangkau.
     }
-  };
-
-  useEffect(() => {
-    // 1. Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      }
-      setIsLoading(false);
-    });
-
-    // 2. Listen for auth changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      } else {
-        setProfile(null);
-      }
-      setIsLoading(false);
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
   }, []);
+
+  // Inisialisasi sesi dari HttpOnly cookie melalui /api/auth/session.
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+
+        if (cancelled) return;
+
+        if (!res.ok) {
+          clearMemoryAccessToken();
+          setUser(null);
+          setSession(null);
+          setProfile(null);
+          return;
+        }
+
+        const payload = (await res.json()) as {
+          user?: User | null;
+          accessToken?: string | null;
+          expiresAt?: number | null;
+        };
+
+        if (payload.user && payload.accessToken) {
+          setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+          setUser(payload.user);
+          setSession(buildClientSession(payload.user, payload.accessToken, payload.expiresAt));
+          if (consumeOAuthFlashCookie()) {
+            notify('Login berhasil.', window.location.pathname);
+          }
+        } else {
+          clearMemoryAccessToken();
+          setUser(null);
+          setSession(null);
+          setProfile(null);
+        }
+      } catch {
+        if (!cancelled) {
+          clearMemoryAccessToken();
+          setUser(null);
+          setSession(null);
+        }
+      } finally {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+
+    void loadSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    const cached = readProfileCache<UserProfile>(userId);
+    if (cached) {
+      queueMicrotask(() => {
+        if (!cancelled) setProfile(cached);
+      });
+    }
+    void supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!cancelled && !error && data) {
+          setProfile(data as UserProfile);
+          saveProfileCache(userId, data);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   const signIn = async (email: string, pass: string) => {
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email,
-        password: pass,
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: pass }),
       });
-      return { error: error ? new Error(error.message) : null };
+
+      const payload = (await res.json().catch(() => null)) as {
+        error?: string;
+        user?: User;
+        accessToken?: string;
+        expiresAt?: number;
+      } | null;
+
+      if (!res.ok || !payload?.user || !payload.accessToken) {
+        const retryAfterHeader = Number(res.headers.get('Retry-After') ?? 0);
+        const retryAfterSeconds =
+          Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+            ? Math.ceil(retryAfterHeader)
+            : undefined;
+        return {
+          error: new Error(payload?.error || 'Email atau kata sandi tidak cocok.'),
+          retryAfterSeconds,
+        };
+      }
+
+      setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+      setUser(payload.user);
+      setSession(buildClientSession(payload.user, payload.accessToken, payload.expiresAt));
+      return { error: null };
     } catch (err) {
       return { error: err instanceof Error ? err : new Error('Gagal masuk') };
     }
   };
 
-  const signUp = async (email: string, pass: string) => {
+  const signUp = async (email: string, pass: string, redirectPath = '/dashboard') => {
+    const safePath = sanitizeRedirectPath(redirectPath);
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password: pass,
-        options: {
-          data: {
-            // Nama awal mengikuti prefix email; pengguna bisa menggantinya
-            // lewat halaman profil.
-            display_name: email.split('@')[0],
-          },
-        },
+      const res = await fetch('/api/auth/signup', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: pass, redirectPath: safePath }),
       });
 
-      if (error) return { error: new Error(error.message), session: null, user: null };
+      const payload = (await res.json().catch(() => null)) as {
+        error?: string;
+        user?: User | null;
+        hasSession?: boolean;
+        accessToken?: string | null;
+        expiresAt?: number | null;
+      } | null;
 
-      if (data.user && data.session) {
-        try {
-          await supabase.from('profiles').insert([
-            {
-              id: data.user.id,
-              age_range: 'dewasa_muda',
-              tone_pref: 'santai',
-              detail_pref: 'ringkas',
-            },
-          ]);
-        } catch (e) {
-          console.warn('Profile creation hook skipped:', e);
-        }
+      if (!res.ok) {
+        return {
+          error: new Error(payload?.error || 'Gagal mendaftar'),
+          session: null,
+          user: null,
+        };
       }
 
-      return { error: null, session: data.session, user: data.user };
+      const nextUser = payload?.user ?? null;
+      if (payload?.hasSession && nextUser && payload.accessToken) {
+        const nextSession = buildClientSession(nextUser, payload.accessToken, payload.expiresAt);
+        setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+        setUser(nextUser);
+        setSession(nextSession);
+        return { error: null, session: nextSession, user: nextUser };
+      }
+
+      return { error: null, session: null, user: nextUser };
     } catch (err) {
-      return { 
+      return {
         error: err instanceof Error ? err : new Error('Gagal mendaftar'),
         session: null,
-        user: null
+        user: null,
       };
     }
   };
 
   const signInWithGoogle = async (redirectPath = '/dashboard') => {
-    const safePath =
-      redirectPath.startsWith('/') && !redirectPath.startsWith('//') ? redirectPath : '/dashboard';
-
+    const safePath = sanitizeRedirectPath(redirectPath);
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: `${window.location.origin}${safePath}`,
-          queryParams: { prompt: 'select_account' },
-        },
-      });
-
-      return { error: error ? new Error(error.message) : null };
+      const target = `/api/auth/oauth/google?redirect=${encodeURIComponent(safePath)}`;
+      window.location.assign(target);
+      return { error: null };
     } catch (err) {
-      return {
-        error: err instanceof Error ? err : new Error('Gagal memulai login dengan Google.'),
-      };
+      return { error: err instanceof Error ? err : new Error('Gagal memulai login dengan Google.') };
     }
   };
 
   const resetPassword = async (email: string) => {
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/auth/reset`,
+      const res = await fetch('/api/auth/forgot', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
       });
 
-      return { error: error ? new Error(error.message) : null };
+      const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) {
+        return { error: new Error(payload?.error || 'Gagal mengirim tautan reset.') };
+      }
+      return { error: null };
     } catch (err) {
       return {
         error: err instanceof Error ? err : new Error('Gagal mengirim tautan reset.'),
@@ -154,12 +267,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updatePassword = async (password: string) => {
     try {
-      const { error } = await supabase.auth.updateUser({ password });
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
 
-      if (error) return { error: new Error(error.message) };
-
-      await supabase.auth.signOut({ scope: 'others' });
-
+      const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) {
+        return { error: new Error(payload?.error || 'Gagal memperbarui kata sandi.') };
+      }
       return { error: null };
     } catch (err) {
       return {
@@ -168,17 +286,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signOut = async () => {
-    window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: true } }));
+  const updateDisplayName = async (displayName: string) => {
     try {
-      await supabase.auth.signOut();
-      setUser(null);
-      setSession(null);
-      setProfile(null);
-    } catch (error) {
-      window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: false } }));
-      throw error;
+      const res = await fetch('/api/auth/profile', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName }),
+      });
+
+      const payload = (await res.json().catch(() => null)) as {
+        error?: string;
+        user?: User;
+      } | null;
+
+      if (!res.ok || !payload?.user) {
+        return { error: new Error(payload?.error || 'Gagal memperbarui nama tampilan.') };
+      }
+
+      setUser(payload.user);
+      setSession((prev) => (prev ? { ...prev, user: payload.user! } : prev));
+      return { error: null };
+    } catch (err) {
+      return {
+        error: err instanceof Error ? err : new Error('Gagal memperbarui nama tampilan.'),
+      };
     }
+  };
+
+  const signOut = async () => {
+    const activeUserId = user?.id;
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      throw new Error('Gagal keluar dari sesi. Silakan coba lagi.');
+    }
+
+    clearMemoryAccessToken();
+    if (activeUserId) {
+      clearProfileCache(activeUserId);
+    }
+    setUser(null);
+    setSession(null);
+    setProfile(null);
   };
 
   const refreshProfile = async () => {
@@ -192,13 +346,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         session,
-        profile,
+        profile: profile?.id === user?.id ? profile : null,
         isLoading,
         signIn,
         signUp,
         signInWithGoogle,
         resetPassword,
         updatePassword,
+        updateDisplayName,
         signOut,
         refreshProfile,
       }}

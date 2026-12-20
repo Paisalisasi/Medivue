@@ -81,6 +81,17 @@ export interface Database {
         };
         Update: Partial<Database['public']['Tables']['diary_entries']['Row']>;
       };
+      doctor_letters: {
+        Row: {
+          id: string;
+          user_id: string;
+          document_id: string;
+          letter: import('./letter').DoctorLetterData;
+          created_at: string;
+        };
+        Insert: Omit<Database['public']['Tables']['doctor_letters']['Row'], 'id' | 'created_at'> & { id?: string; created_at?: string };
+        Update: Partial<Database['public']['Tables']['doctor_letters']['Row']>;
+      };
     };
   };
 }

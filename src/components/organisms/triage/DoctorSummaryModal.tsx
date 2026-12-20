@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { X, Copy, Check, Stethoscope } from 'lucide-react';
+import { X, Copy, Check } from 'lucide-react';
+import Logo from '@/components/atoms/brand/Logo';
 
 interface Props {
   doctorSummary: {
@@ -40,8 +41,8 @@ Pertanyaan yang Disiapkan untuk Konsultasi:
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-          <div className="flex items-center gap-2 text-slate-800">
-            <Stethoscope className="h-5 w-5 text-brand-600" />
+          <div className="flex flex-col items-start gap-2 text-slate-800">
+            <Logo size="sm" />
             <h3 className="font-bold text-base">Ringkasan Konsultasi Dokter</h3>
           </div>
           <button

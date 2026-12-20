@@ -62,7 +62,7 @@ export default function FAB() {
   // di halaman selain beranda. Di halaman profil penuh BottomNav disembunyikan,
   // jadi FAB ikut turun ke sudut.
   const showBottomNav =
-    Boolean(user) && pathname !== '/' && pathname !== '/profile' && !aiChatActive;
+    Boolean(user) && pathname !== '/' && !pathname.startsWith('/auth') && !aiChatActive;
 
   const positionClass = aiChatActive
     ? 'bottom-[8.5rem] right-4 md:bottom-40 md:right-6'

@@ -7,12 +7,15 @@ import { GEMINI_FAST_THINKING } from '@/lib/gemini/config';
 import { withModelFallback } from '@/lib/gemini/models';
 import { MEDIVUE_SYSTEM_PROMPT, buildTriagePrompt } from '@/lib/gemini/prompts';
 import { TRIAGE_JSON_SCHEMA } from '@/lib/gemini/schemas';
+import { checkAiAccess } from '@/lib/supabase/aiAccess';
 
 export async function POST(request: Request) {
   try {
+    const denied = await checkAiAccess(request);
+    if (denied) return denied;
     const payload: SymptomPayload = await request.json();
 
-    if (!payload.mainSymptom || payload.mainSymptom.trim() === '') {
+    if (typeof payload?.mainSymptom !== 'string' || !payload.mainSymptom.trim() || payload.mainSymptom.length > 4000) {
       return NextResponse.json(
         { error: 'Gejala utama tidak boleh kosong' },
         { status: 400 }
@@ -67,13 +70,15 @@ export async function POST(request: Request) {
     } else {
       try {
         const client = getGeminiClient();
-        const response = await withModelFallback((model) =>
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+        const response = await withModelFallback(signal, (model) =>
           client.models.generateContent({
             model,
             contents: [
               { role: 'user', parts: [{ text: buildTriagePrompt(payload) }] },
             ],
             config: {
+              abortSignal: signal,
               systemInstruction: MEDIVUE_SYSTEM_PROMPT,
               responseMimeType: 'application/json',
               responseSchema: TRIAGE_JSON_SCHEMA,
@@ -87,8 +92,11 @@ export async function POST(request: Request) {
         const rawText = response.text || '{}';
         aiTriageResult = JSON.parse(rawText) as TriageResult;
       } catch (geminiError) {
-        console.error('Error memanggil Gemini API, beralih ke fallback cerdas:', geminiError);
-        aiTriageResult = createFallbackTriageResult(payload);
+        console.warn('Analisis AI belum tersedia', geminiError instanceof Error ? geminiError.name : 'ProviderError');
+        return NextResponse.json(
+          { error: 'Analisis belum selesai. Jawabanmu masih tersimpan. Coba analisis lagi.' },
+          { status: 503 }
+        );
       }
     }
 
@@ -100,7 +108,7 @@ export async function POST(request: Request) {
       data: finalResult,
     });
   } catch (error) {
-    console.error('API /api/triage error:', error);
+    console.error('API /api/triage error:', error instanceof Error ? error.name : 'RequestError');
     return NextResponse.json(
       { error: 'Terjadi kesalahan dalam memproses triage' },
       { status: 500 }

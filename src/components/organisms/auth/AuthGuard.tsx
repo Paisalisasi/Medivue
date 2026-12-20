@@ -2,7 +2,7 @@
 
 import React, { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Loader2 } from 'lucide-react';
+import { PageSkeleton } from '@/components/atoms/Skeleton';
 import { useAuth } from '@/hooks/useAuth';
 
 interface Props {
@@ -10,7 +10,7 @@ interface Props {
 }
 
 /**
- * Guard untuk halaman yang wajib login (dashboard & diary).
+ * Guard untuk halaman yang wajib login.
  *
  * - Saat sesi masih diperiksa, tampilkan state loading agar konten privat
  *   tidak sempat berkedip.
@@ -30,15 +30,8 @@ export default function AuthGuard({ children }: Props) {
   }, [isLoading, user, pathname, router]);
 
   if (isLoading || !user) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center bg-surface px-5">
-        <div className="inline-flex items-center gap-2.5 rounded-2xl border border-brand-700/10 bg-white px-4 py-3 text-sm text-slate-600 shadow-sm">
-          <Loader2 className="h-4 w-4 animate-spin text-brand-500" aria-hidden="true" />
-          Memeriksa sesi...
-        </div>
-      </div>
-    );
+    return <PageSkeleton label="Memeriksa sesi" />;
   }
 
-  return <>{children}</>;
+  return <React.Fragment key={user.id}>{children}</React.Fragment>;
 }

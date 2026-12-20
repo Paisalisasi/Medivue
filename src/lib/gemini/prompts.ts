@@ -1,4 +1,5 @@
-import { SymptomPayload } from '@/types/triage';
+import { BpjsPreference, SymptomPayload } from '@/types/triage';
+import { getBpjsGuidance } from '@/lib/bpjs';
 
 /**
  * System Prompt untuk Chat Interaktif Medivue
@@ -47,6 +48,7 @@ export function buildChatSystemInstruction(triageContext?: {
   urgencyLevel?: string;
   reasoning?: string;
   nextSteps?: string[];
+  bpjsPreference?: BpjsPreference;
 }): string {
   if (!triageContext || !triageContext.mainSymptom) {
     return MEDIVUE_CHAT_SYSTEM_PROMPT;
@@ -62,6 +64,10 @@ Konteks Triase Pengguna Saat Ini:
 - Tingkat Urgensi Triase: "${triageContext.urgencyLevel || 'pantau_di_rumah'}"
 - Alasan Triase Awal: "${triageContext.reasoning || '-'}"
 - Rekomendasi Awal: ${triageContext.nextSteps?.join('; ') || '-'}
+${triageContext.bpjsPreference === 'ya' ? `
+Pengguna memilih menggunakan BPJS Kesehatan. Saat membahas akses layanan, gunakan panduan berikut:
+${getBpjsGuidance(triageContext.urgencyLevel).map((step) => `- ${step}`).join('\n')}
+Jika ada gejala gawat darurat baru, prioritaskan IGD tanpa menunggu rujukan. Jangan menjamin bahwa suatu penyakit, tindakan, obat, atau biaya pasti ditanggung. Jangan menebak lokasi atau nama faskes pengguna.` : 'Informasi penggunaan BPJS tidak diberikan atau pengguna tidak memilih BPJS. Berikan panduan akses layanan umum, kecuali pengguna secara eksplisit bertanya tentang BPJS.'}
 
 Ingat selalu konteks di atas saat menjawab setiap pertanyaan lanjutan pengguna agar jawaban Anda sangat relevan dan terasa personal.`;
 }

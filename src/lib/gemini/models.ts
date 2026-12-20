@@ -9,9 +9,7 @@ import { GEMINI_MODEL } from './config';
 export const GEMINI_MODEL_CHAIN: string[] = Array.from(
   new Set([
     GEMINI_MODEL,
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.1-flash-lite',
+    GEMINI_MODEL === 'gemini-3.1-flash-lite' ? 'gemini-3.6-flash' : 'gemini-3.1-flash-lite',
   ])
 );
 
@@ -29,28 +27,32 @@ export function isRetryableModelError(error: unknown): boolean {
   );
 }
 
-const RETRY_DELAY_MS = 300;
+// Some SDK operations may settle after the HTTP request has already been cancelled.
+export function untilAborted<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(work).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 
 /**
  * Menjalankan pemanggilan Gemini dengan rantai model cadangan.
  * `run` dipanggil ulang dengan nama model berikutnya jika model sebelumnya gagal.
  */
-export async function withModelFallback<T>(run: (model: string) => Promise<T>): Promise<T> {
+export async function withModelFallback<T>(signal: AbortSignal, run: (model: string) => Promise<T>): Promise<T> {
   let lastError: unknown;
 
   for (let index = 0; index < GEMINI_MODEL_CHAIN.length; index += 1) {
     const model = GEMINI_MODEL_CHAIN[index];
 
     try {
-      return await run(model);
+      return await untilAborted(signal, () => run(model));
     } catch (error) {
       lastError = error;
-      if (!isRetryableModelError(error)) throw error;
-
-      const isLastModel = index === GEMINI_MODEL_CHAIN.length - 1;
-      if (!isLastModel) {
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-      }
+      if (signal.aborted || !isRetryableModelError(error)) throw error;
     }
   }
 

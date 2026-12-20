@@ -24,11 +24,12 @@ function readArray<T>(key: string): T[] | null {
 }
 
 function writeArray<T>(key: string, value: T[]) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Penyimpanan penuh atau diblokir: abaikan agar alur tetap berjalan.
+    return false;
   }
 }
 
@@ -95,24 +96,24 @@ function isValidDraft(value: unknown): value is CheckinDraft {
     typeof stepIndex === 'number' &&
     Number.isInteger(stepIndex) &&
     stepIndex >= 0 &&
-    stepIndex <= 4 &&
+    stepIndex <= 5 &&
     Boolean(draft.formData && typeof draft.formData === 'object')
   );
 }
 
-export function saveCheckinDraft(draft: CheckinDraft) {
-  writeJson(CHECKIN_DRAFT_KEY, draft);
+export function saveCheckinDraft(userId: string, draft: CheckinDraft) {
+  writeJson(`${CHECKIN_DRAFT_KEY}_${userId}`, draft);
 }
 
-export function readCheckinDraft(): CheckinDraft | null {
-  const parsed = readJson(CHECKIN_DRAFT_KEY);
+export function readCheckinDraft(userId: string): CheckinDraft | null {
+  const parsed = readJson(`${CHECKIN_DRAFT_KEY}_${userId}`);
   return isValidDraft(parsed) ? parsed : null;
 }
 
-export function clearCheckinDraft() {
+export function clearCheckinDraft(userId: string) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(CHECKIN_DRAFT_KEY);
+    window.localStorage.removeItem(`${CHECKIN_DRAFT_KEY}_${userId}`);
   } catch {
     // Abaikan agar alur tetap berjalan.
   }
@@ -124,6 +125,8 @@ export function clearCheckinDraft() {
 const TRIAGE_SESSION_KEY = 'medivue_triage_session';
 
 export interface TriageSession {
+  id?: string;
+  createdAt?: string;
   formData: unknown;
   result: unknown;
 }
@@ -144,22 +147,27 @@ function isValidTriageSession(value: unknown): value is TriageSession {
   );
 }
 
-export function saveTriageSession(session: TriageSession) {
-  writeJson(TRIAGE_SESSION_KEY, session);
+export function saveTriageSession(userId: string, session: TriageSession) {
+  writeJson(`${TRIAGE_SESSION_KEY}_${userId}`, session);
 }
 
-export function readTriageSession(): TriageSession | null {
-  const parsed = readJson(TRIAGE_SESSION_KEY);
+export function readTriageSession(userId: string): TriageSession | null {
+  const parsed = readJson(`${TRIAGE_SESSION_KEY}_${userId}`);
   return isValidTriageSession(parsed) ? parsed : null;
 }
 
-export function clearTriageSession() {
+export function clearTriageSession(userId: string) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(TRIAGE_SESSION_KEY);
+    window.localStorage.removeItem(`${TRIAGE_SESSION_KEY}_${userId}`);
   } catch {
     // Abaikan agar alur tetap berjalan.
   }
+}
+
+export function clearCheckinProgress(userId: string) {
+  clearCheckinDraft(userId);
+  clearTriageSession(userId);
 }
 
 const PROFILE_CACHE_PREFIX = 'medivue_profile_';
@@ -196,5 +204,5 @@ export function readLetters<T>(): T[] {
 }
 
 export function saveLetters<T>(letters: T[]) {
-  writeArray(LETTERS_KEY, letters);
+  return writeArray(LETTERS_KEY, letters);
 }

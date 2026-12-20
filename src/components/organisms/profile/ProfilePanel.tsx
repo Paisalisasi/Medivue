@@ -13,7 +13,6 @@ import {
   Check,
   HeartPulse,
   KeyRound,
-  Loader2,
   LogOut,
   Mail,
   MapPin,
@@ -23,6 +22,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import { Skeleton } from '@/components/atoms/Skeleton';
 
 const AGE_OPTIONS: { value: NonNullable<UserProfile['age_range']>; label: string }[] = [
   { value: 'anak', label: 'Anak' },
@@ -64,7 +64,7 @@ interface ProfilePanelProps {
 }
 
 export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
-  const { user, profile, isLoading, refreshProfile, resetPassword, signOut } = useAuth();
+  const { user, profile, isLoading, refreshProfile, resetPassword, updateDisplayName, signOut } = useAuth();
 
   const [displayName, setDisplayName] = useState('');
   const [ageRange, setAgeRange] = useState<UserProfile['age_range']>();
@@ -123,7 +123,6 @@ export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
     if (!user) return;
     setIsSaving(true);
     setStatus(null);
-    window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: true } }));
 
     const payload = {
       id: user.id,
@@ -155,7 +154,7 @@ export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
           ? (user.user_metadata.display_name as string)
           : '';
       if (displayName.trim() && displayName.trim() !== metaName) {
-        await supabase.auth.updateUser({ data: { display_name: displayName.trim() } });
+        await updateDisplayName(displayName.trim());
       }
     } catch {
       // Nama tampilan gagal disimpan, profil kesehatan tetap tersimpan.
@@ -163,7 +162,6 @@ export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
 
     await refreshProfile();
     setIsSaving(false);
-    window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: false } }));
     setStatus(
       remoteOk
         ? { type: 'success', text: 'Profil tersimpan. Data ini dipakai sebagai konteks personalisasi AI saat cek gejala.' }
@@ -250,7 +248,7 @@ export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
             disabled={isSendingReset || isLoading}
             className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isSendingReset ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+            {isSendingReset ? <Skeleton className="h-2.5 w-6" /> : <KeyRound className="h-4 w-4" />}
             Kirim tautan ubah kata sandi
           </button>
           <button
@@ -564,7 +562,7 @@ export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
       >
         {isSaving ? (
           <>
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Skeleton className="h-2.5 w-6" />
             Menyimpan profil...
           </>
         ) : (

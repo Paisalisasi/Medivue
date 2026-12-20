@@ -88,7 +88,25 @@
   background: linear-gradient(to bottom, var(--color-surface-muted), var(--color-surface));
 }
 
-/* Animasi napas tenang */
+.skeleton {
+  display: block;
+  flex-shrink: 0;
+  border-radius: .4rem;
+  background-color: currentColor;
+  opacity: .42;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton {
+    animation: skeleton-pulse 1.8s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes skeleton-pulse {
+  from { opacity: .3; }
+  to { opacity: .65; }
+}
+
 @keyframes calmBreathe {
   0%,
   100% {
@@ -121,4 +139,13 @@ body:has(.profile-fullscreen) [data-shell-content] {
   body {
     background: #ffffff;
   }
+}
+
+
+/* Password recovery uses the soft blue and mint palette from the auth design. */
+.auth-recovery {
+  background:
+    radial-gradient(ellipse at 12% 80%, #76b5d2 0%, transparent 40%),
+    radial-gradient(ellipse at 15% 15%, #e1f4f4 0%, transparent 55%),
+    #eef3f4;
 }

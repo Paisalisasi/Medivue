@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
-import { ChatStep } from '@/types/triage';
+import { BpjsPreference, ChatStep } from '@/types/triage';
+import { BPJS_OPTIONS, getBpjsGuidance } from '@/lib/bpjs';
+import { checkRedFlags } from '@/lib/rules/redFlags';
 import { getGeminiClient } from '@/lib/gemini/client';
 import { GEMINI_FAST_THINKING, MAX_CHAT_HISTORY } from '@/lib/gemini/config';
-import { withModelFallback } from '@/lib/gemini/models';
+import { untilAborted, withModelFallback } from '@/lib/gemini/models';
 import { buildChatSystemInstruction } from '@/lib/gemini/prompts';
+import { checkAiAccess } from '@/lib/supabase/aiAccess';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -20,11 +23,32 @@ interface ChatRequestBody {
     urgencyLevel?: string;
     reasoning?: string;
     nextSteps?: string[];
+    dangerSignsToWatch?: string[];
+    bpjsPreference?: BpjsPreference;
   };
 }
 
+function chatResponse(body: BodyInit, provider: 'gemini' | 'fallback') {
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+      'X-AI-Provider': provider,
+    },
+  });
+}
+
+async function* replyText(chunks: AsyncIterable<{ text?: string; candidates?: { finishReason?: string }[] }>) {
+  for await (const chunk of chunks) {
+    const reason = chunk.candidates?.[0]?.finishReason;
+    if (reason && reason !== 'STOP') throw new Error('Jawaban terputus');
+    if (chunk.text) yield chunk.text;
+  }
+}
+
 /**
- * GET: Mengembalikan langkah onboarding triase awal (5 pilar)
+ * GET: Mengembalikan langkah onboarding triase awal
  */
 export async function GET() {
   const steps: ChatStep[] = [
@@ -72,6 +96,14 @@ export async function GET() {
       quickOptions: ['1 - Tenang', '2 - Sedikit khawatir', '3 - Cukup cemas', '4 - Cemas tinggi', '5 - Sangat panik'],
       type: 'rating',
     },
+    {
+      step: 6,
+      id: 'bpjs',
+      question: 'Apakah kamu menggunakan BPJS Kesehatan?',
+      helperText: 'Informasi ini membantu menyesuaikan rekomendasi akses layanan kesehatan.',
+      quickOptions: BPJS_OPTIONS.map((option) => option.label),
+      type: 'options',
+    },
   ];
 
   return NextResponse.json({ success: true, steps });
@@ -82,10 +114,13 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
+    const denied = await checkAiAccess(request);
+    if (denied) return denied;
     const body: ChatRequestBody = await request.json();
     const { messages, triageContext } = body;
 
-    if (!messages || !Array.isArray(messages) || messages.length === 0) {
+    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 40 || messages.some(message =>
+      !message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string' || message.content.length > 12000)) {
       return NextResponse.json(
         { error: 'Pesan percakapan tidak boleh kosong' },
         { status: 400 }
@@ -101,6 +136,28 @@ export async function POST(request: Request) {
       );
     }
 
+    // Jawaban prosedur BPJS menggunakan informasi yang telah diverifikasi.
+    // Tanda bahaya baru tetap memiliki prioritas di atas arahan administratif.
+    const asksAboutBpjs = /\b(bpjs|jkn|kis|fktp)\b/i.test(userPrompt);
+    const asksAboutAccess = /\b(faskes|puskesmas|rujukan)\b/i.test(userPrompt);
+    const redFlag = checkRedFlags({ mainSymptom: userPrompt });
+    if (asksAboutBpjs || (triageContext?.bpjsPreference === 'ya' && asksAboutAccess)) {
+      const emergency = triageContext?.urgencyLevel === 'darurat' || redFlag.hasRedFlag;
+      const guidance = getBpjsGuidance(emergency ? 'darurat' : triageContext?.urgencyLevel);
+      return chatResponse(guidance.join('\n\n'), 'fallback');
+    }
+    if (redFlag.matchedRule) return chatResponse(redFlag.matchedRule.action, 'fallback');
+
+    // Gunakan hasil awal hanya sebelum ada cerita baru dari pasien.
+    const firstQuestion = !messages.slice(0, -1).some((message) => message.role === 'user');
+    if (firstQuestion && userPrompt === 'Apa pertolongan pertama yang bisa saya lakukan?' && triageContext?.nextSteps?.length) {
+      return chatResponse(triageContext.nextSteps.map((step, i) => `${i + 1}. ${step}`).join('\n'), 'fallback');
+    }
+    if (firstQuestion && userPrompt === 'Kapan tanda bahaya yang harus segera ke dokter?' && triageContext?.dangerSignsToWatch?.length) {
+      const steps = triageContext.nextSteps?.[0];
+      return chatResponse([steps, 'Tanda yang perlu diwaspadai', ...triageContext.dangerSignsToWatch.map((sign) => `• ${sign}`)].filter(Boolean).join('\n'), 'fallback');
+    }
+
     const history = messages
       .slice(0, messages.length - 1)
       .filter((message) => message.content?.trim())
@@ -111,6 +168,9 @@ export async function POST(request: Request) {
 
     // 1. Jika API Key Gemini sudah terpasang, panggil Gemini API
     if (isApiKeyConfigured) {
+      const controller = new AbortController();
+      const signal = AbortSignal.any([request.signal, controller.signal, AbortSignal.timeout(22_000)]);
+      const firstTextTimeout = setTimeout(() => controller.abort(), 7_000);
       try {
         const client = getGeminiClient();
         const systemInstruction = buildChatSystemInstruction(triageContext);
@@ -132,70 +192,53 @@ export async function POST(request: Request) {
           },
         ];
 
-        // Jawaban diambil utuh dulu (bukan streaming) supaya kalau model
-        // sedang penuh di tengah generasi, kita bisa mencoba model cadangan
-        // tanpa pengguna melihat jawaban yang terpotong.
-        const response = await withModelFallback((model) =>
-          client.models.generateContent({
+        const { iterator, first } = await withModelFallback(signal, async (model) => {
+          const chunks = await client.models.generateContentStream({
             model,
             contents,
             config: {
+              abortSignal: signal,
               systemInstruction,
               temperature: 0.45,
               maxOutputTokens: 900,
               thinkingConfig: GEMINI_FAST_THINKING,
             },
-          })
-        );
-
-        let rawReply = '';
-        try {
-          rawReply = response.text ?? '';
-        } catch (textError) {
-          console.warn('Gagal membaca teks jawaban Gemini:', textError);
-        }
-
-        const reply = toPlainText(rawReply).trim();
-        if (!reply) {
-          console.warn('Gemini mengembalikan jawaban kosong:', {
-            finishReason: response.candidates?.[0]?.finishReason,
-            promptFeedback: response.promptFeedback,
           });
-          throw new Error('Gemini mengembalikan jawaban kosong');
-        }
-
-        return new Response(reply, {
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            'X-AI-Provider': 'gemini',
-          },
+          const iterator = replyText(chunks);
+          const first = await iterator.next();
+          if (first.done) throw new Error('Jawaban kosong');
+          return { iterator, first };
         });
+        const encoder = new TextEncoder();
+        return chatResponse(new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(encoder.encode(first.value));
+          },
+          async pull(stream) {
+            const chunk = await untilAborted(signal, () => iterator.next());
+            if (chunk.done) stream.close();
+            else stream.enqueue(encoder.encode(chunk.value));
+          },
+          cancel() {
+            controller.abort();
+            void iterator.return().catch(() => {});
+          },
+        }), 'gemini');
       } catch (geminiError) {
-        console.warn('Gagal memanggil Gemini API live, beralih ke Fallback Asisten Medis Medivue:', geminiError);
-        // Fallback cerdas jika ada kendala jaringan / kuota
-        const fallbackReply = toPlainText(generateFallbackChatReply(userPrompt, triageContext));
-        return new Response(fallbackReply, {
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            'X-AI-Provider': 'fallback',
-          },
+        console.warn('Balasan AI belum tersedia', geminiError instanceof Error ? geminiError.name : 'ProviderError');
+        return NextResponse.json({ error: 'Balasan belum tersedia. Coba kirim ulang.' }, {
+          status: 503,
         });
+      } finally {
+        clearTimeout(firstTextTimeout);
       }
     }
 
     // 2. Jika API Key belum dikonfigurasi, gunakan Asisten Cerdas Medivue (Simulasi Handal)
     const fallbackReply = toPlainText(generateFallbackChatReply(userPrompt, triageContext));
-    return new Response(fallbackReply, {
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        'X-AI-Provider': 'fallback',
-      },
-    });
+    return chatResponse(fallbackReply, 'fallback');
   } catch (error) {
-    console.error('API /api/chat error:', error);
+    console.error('API /api/chat error:', error instanceof Error ? error.name : 'RequestError');
     return NextResponse.json(
       { error: 'Terjadi kesalahan sistem saat memproses chat' },
       { status: 500 }
@@ -215,6 +258,11 @@ function generateFallbackChatReply(
   const duration = context?.duration || 'beberapa hari';
   const severity = context?.severity || 'sedang';
   const urgency = context?.urgencyLevel || 'pantau_di_rumah';
+
+  if (context?.bpjsPreference === 'ya' && /dokter|igd|rumah sakit|periksa/.test(p)) {
+    const emergency = urgency === 'darurat' || checkRedFlags({ mainSymptom: prompt }).hasRedFlag;
+    return getBpjsGuidance(emergency ? 'darurat' : urgency).join('\n\n');
+  }
 
   // 1. Takut penyakit serius (kanker, tumor, jantung, dll.)
   if (

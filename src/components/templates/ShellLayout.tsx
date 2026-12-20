@@ -12,7 +12,7 @@ import { useAuth } from '@/hooks/useAuth';
 const FULLSCREEN_ROUTES: string[] = [];
 
 /** Route yang tetap memakai shell global, tetapi tanpa Footer */
-const NO_FOOTER_ROUTES = ['/dashboard'];
+const NO_FOOTER_ROUTES = ['/dashboard', '/auth'];
 
 export default function ShellLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -32,6 +32,7 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
 
   const isFullscreen = FULLSCREEN_ROUTES.some((route) => pathname?.startsWith(route));
   const hideFooter = NO_FOOTER_ROUTES.some((route) => pathname?.startsWith(route));
+  const isAuthPage = pathname.startsWith('/auth');
 
   if (isFullscreen) {
     return (
@@ -44,11 +45,11 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
 
   // Bottom nav hanya untuk pengguna login dan tidak tampil di landing page.
   // Saat tanya jawab AI aktif, nav + footer disembunyikan agar ruang chat penuh.
-  const showBottomNav = Boolean(user) && pathname !== '/' && !aiChatActive;
+  const showBottomNav = Boolean(user) && pathname !== '/' && !pathname.startsWith('/auth') && !aiChatActive;
 
   return (
     <>
-      {!aiChatActive && <Navbar />}
+      {!aiChatActive && !isAuthPage && <Navbar />}
       <div
         data-shell-content
         className={`flex flex-1 flex-col ${
@@ -59,7 +60,7 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
         {!hideFooter && !aiChatActive && <Footer />}
       </div>
       {showBottomNav && <BottomNav />}
-      <FAB />
+      {!isAuthPage && <FAB />}
     </>
   );
 }

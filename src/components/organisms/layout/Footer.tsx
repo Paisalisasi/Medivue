@@ -1,9 +1,13 @@
+'use client';
+
 import React from 'react';
 import Link from 'next/link';
 import Logo from '@/components/atoms/brand/Logo';
 import { PhoneCall, ShieldCheck } from 'lucide-react';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function Footer() {
+  const { user } = useAuth();
   return (
     <footer data-global-footer className="mt-auto border-t border-slate-200/80 bg-white">
       <div className="mx-auto max-w-6xl px-5 py-10 sm:px-8">
@@ -25,8 +29,8 @@ export default function Footer() {
             <ul className="mt-3 space-y-2 text-sm text-slate-600">
               <li><Link href="/" className="transition hover:text-brand-700">Beranda</Link></li>
               <li><Link href="/#cara-kerja" className="transition hover:text-brand-700">Cara kerja</Link></li>
-              <li><Link href="/checkin" className="transition hover:text-brand-700">Cek gejala</Link></li>
-              <li><Link href="/diary" className="transition hover:text-brand-700">Symptom diary</Link></li>
+              <li><Link href={user ? '/checkin' : '/auth?redirect=/checkin'} className="transition hover:text-brand-700">Cek gejala</Link></li>
+              <li><Link href={user ? '/diary' : '/auth?redirect=/diary'} className="transition hover:text-brand-700">Symptom diary</Link></li>
             </ul>
           </div>
 

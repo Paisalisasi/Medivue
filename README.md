@@ -113,10 +113,24 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
 
 # Backend Server Only (Aman, tidak bocor ke client)
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-3.5-flash
-SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
+GEMINI_MODEL=gemini-3.1-flash-lite
 ```
 *(Catatan: Jika `GEMINI_API_KEY` belum diisi, Medivue sudah dilengkapi **fallback engine cerdas** sehingga alur cek gejala dan red flag tetap dapat diuji coba sepenuhnya tanpa kendala).*
 
-### 3. Setup Database Supabase (Opsional)
-Jalankan isi file [schema.sql](file:///c:/Users/Faishal%20Pratama/KesehatanKu/supabase/schema.sql) pada **SQL Editor** di dashboard Supabase Anda untuk membuat 4 tabel dengan proteksi *Row Level Security (RLS)*.
+### 3. Setup Database Supabase
+
+Untuk proyek baru, jalankan [schema.sql](supabase/schema.sql). Untuk proyek lama dan baru, lanjutkan dengan [migrasi penyimpanan privat](supabase/migrations/20261218_private_health_records.sql) di SQL Editor. Migrasi mempertahankan baris yang sudah ada, menambah tabel surat dokter, indeks pemilik, serta kebijakan RLS khusus akun terautentikasi.
+
+- Riwayat gejala, catatan harian, profil dan surat dokter disimpan di Supabase. Dashboard mengimpor riwayat lama yang sudah memiliki ID akun dan mencoba ulang riwayat yang belum tersinkron.
+- Surat dari versi sebelum migrasi yang sudah tersimpan melalui kolom `symptom_sessions.answers` tetap dapat dibuka. Surat lokal lama yang tidak memiliki ID pemilik tetap berada di penyimpanan browser dan memerlukan verifikasi pemilik sebelum diimpor.
+- Endpoint AI dan diary memeriksa sesi Supabase. Aplikasi hanya memerlukan public/anon key; service-role key tidak diperlukan untuk menjalankan aplikasi.
+
+### 4. Google OAuth
+
+1. Di Google Cloud Console, buat OAuth Client ID bertipe Web application. Tambahkan redirect URI resmi `https://<project-ref>.supabase.co/auth/v1/callback`.
+2. Di Supabase Authentication > Sign In / Providers > Google, aktifkan Google dan isi Client ID serta Client Secret dari Google Cloud. Simpan secret hanya di konfigurasi provider, bukan di kode aplikasi.
+3. Di Authentication > URL Configuration, gunakan origin HTTPS aplikasi sebagai Site URL. Tambahkan redirect URL yang tepat untuk `/auth/callback` pada origin lokal (`http://localhost:3000/auth/callback`) dan produksi (`https://domain-kamu.com/auth/callback`).
+4. Jalankan migrasi [20261219_oauth_profile_trigger.sql](supabase/migrations/20261219_oauth_profile_trigger.sql) agar baris profil awal otomatis dibuat saat akun OAuth atau email baru terdaftar.
+5. Biarkan konfirmasi email aktif dan uji Google sign-in, konfirmasi registrasi serta reset password. OAuth & recovery berjalan lewat PKCE `S256` di server (`/api/auth/oauth/google` dan `/auth/callback`) dengan cookie transaksi `HttpOnly` sekali pakai dan sesi disimpan di `HttpOnly` cookie (`SameSite=Lax`, `Secure` di produksi).
+
+Referensi resmi: [Google OAuth](https://supabase.com/docs/guides/auth/social-sign-in/auth-google), [Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls), [RLS](https://supabase.com/docs/guides/database/postgres/row-level-security).

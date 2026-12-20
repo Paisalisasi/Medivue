@@ -1,9 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { SkeletonLines } from '@/components/atoms/Skeleton';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { DiaryEntry } from '@/types/user';
-import { getCachedJson, peekCache, setCache } from '@/lib/cachedJson';
+import { useAuth } from '@/hooks/useAuth';
+import { listDiaryEntries, addDiaryEntry } from '@/lib/supabase/records';
+import { useFeedback } from '@/contexts/FeedbackContext';
 import { AlertCircle, BookHeart, Clock, Plus, Sparkles, TrendingUp } from 'lucide-react';
 
 const SEVERITY_LABELS = ['Ringan sekali', 'Ringan', 'Sedang', 'Berat', 'Sangat berat'];
@@ -14,20 +18,22 @@ function severityTone(value: number) {
   return 'bg-danger-soft text-danger-strong ring-danger-line';
 }
 
-export const DIARY_CACHE_KEY = 'diary:list';
-
 export default function DiaryList() {
-  const [entries, setEntries] = useState<DiaryEntry[]>(() => peekCache<DiaryEntry[]>(DIARY_CACHE_KEY) ?? []);
+  const { user } = useAuth();
+  const userId = user?.id;
+  const notify = useFeedback();
+  const pendingId = useRef<string | null>(null);
+  const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [note, setNote] = useState('');
   const [severity, setSeverity] = useState(2);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isLoading, setIsLoading] = useState(() => peekCache<DiaryEntry[]>(DIARY_CACHE_KEY) === null);
+  const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Cache ditampilkan instan bila ada; fetch berjalan di background.
   useEffect(() => {
+    if (!userId) return;
     let cancelled = false;
-    getCachedJson<DiaryEntry[]>(DIARY_CACHE_KEY, '/api/diary')
+    listDiaryEntries(userId)
       .then((data) => {
         if (cancelled) return;
         setEntries(data);
@@ -37,32 +43,25 @@ export default function DiaryList() {
       .catch(() => {
         if (cancelled) return;
         setIsLoading(false);
-        if (peekCache<DiaryEntry[]>(DIARY_CACHE_KEY) === null) {
-          setErrorMessage('Catatan belum bisa dimuat. Periksa koneksi lalu coba lagi.');
-        }
+        setErrorMessage('Catatan belum bisa dimuat. Periksa koneksi lalu coba lagi.');
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userId]);
 
   const handleAddEntry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!note.trim() || isSubmitting) return;
+    if (!userId || !note.trim() || isSubmitting || isLoading) return;
 
     setIsSubmitting(true);
     setErrorMessage('');
     try {
-      const res = await fetch('/api/diary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: note.trim(), severity }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || 'Catatan belum tersimpan. Coba lagi.');
-      const next = [json.data, ...entries];
-      setCache(DIARY_CACHE_KEY, next);
-      setEntries(next);
+      pendingId.current ??= crypto.randomUUID();
+      const saved = await addDiaryEntry(userId, note.trim(), severity, pendingId.current);
+      setEntries(previous => [saved, ...previous.filter(item => item.id !== saved.id)]);
+      pendingId.current = null;
+      notify('Catatan harian berhasil disimpan.', '/diary');
       setNote('');
       setSeverity(2);
     } catch (error) {
@@ -139,7 +138,7 @@ export default function DiaryList() {
 
             <button
               type="submit"
-              disabled={isSubmitting || !note.trim()}
+              disabled={isSubmitting || isLoading || !note.trim()}
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-4 w-4" /> {isSubmitting ? 'Menyimpan…' : 'Simpan catatan'}
@@ -177,8 +176,9 @@ export default function DiaryList() {
         </div>
 
         {isLoading ? (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-            Memuat catatan…
+          <div role="status" className="rounded-2xl border border-slate-200 bg-white p-6 text-slate-300">
+            <span className="sr-only">Memuat catatan…</span>
+            <SkeletonLines />
           </div>
         ) : entries.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-10 text-center">

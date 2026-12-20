@@ -8,10 +8,9 @@ import BreathingModal from '@/components/organisms/calm/BreathingModal';
 import DoctorSummaryModal from '@/components/organisms/triage/DoctorSummaryModal';
 import DoctorLetterModal from '@/components/organisms/triage/DoctorLetterModal';
 import { getUrgencyMeta } from '@/lib/urgency';
-import { getCachedJson, peekCache } from '@/lib/cachedJson';
 import { getDisplayName } from '@/lib/displayName';
-import { DIARY_CACHE_KEY } from '@/components/organisms/diary/DiaryList';
-import { readLetters, readSessions } from '@/lib/storage';
+import { listDiaryEntries, listDoctorLetters, listHealthSessions } from '@/lib/supabase/records';
+import { clearCheckinProgress, readSessions } from '@/lib/storage';
 import type { DoctorLetterData } from '@/types/letter';
 import type { SessionHistoryItem } from '@/types/session';
 import {
@@ -128,6 +127,10 @@ function SessionCardContent({
 }
 
 export default function DashboardPage() {
+  return <AuthGuard><DashboardContent /></AuthGuard>;
+}
+
+function DashboardContent() {
   const { user } = useAuth();
   const [showBreathingModal, setShowBreathingModal] = useState(false);
   const [activeSessionIndex, setActiveSessionIndex] = useState(0);
@@ -138,39 +141,27 @@ export default function DashboardPage() {
   const dragStartY = useRef(0);
   const [sessions, setSessions] = useState<SessionHistoryItem[]>([]);
   const [savedLetters, setSavedLetters] = useState<DoctorLetterData[]>([]);
-  const [diaryCount, setDiaryCount] = useState(() => peekCache<unknown[]>(DIARY_CACHE_KEY)?.length ?? 0);
+  const [diaryCount, setDiaryCount] = useState(0);
+  const [loadError, setLoadError] = useState(false);
+  const [retries, setRetries] = useState(0);
   const [selectedDoctorSummary, setSelectedDoctorSummary] = useState<{ summary: { summary: string; threeQuestionsForDoctor: string[] }; urgencyLabel: string } | null>(null);
   const [selectedLetter, setSelectedLetter] = useState<DoctorLetterData | null>(null);
+  const userId = user?.id;
 
   useEffect(() => {
-    try {
-      // localStorage adalah external store yang baru tersedia setelah mount; sinkrasi lewat effect memang diperlukan di sini.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSessions(readSessions<SessionHistoryItem>(user?.id));
-      setSavedLetters(readLetters<DoctorLetterData>());
-    } catch (error) {
-      console.warn('Could not read saved dashboard data', error);
-      setSavedLetters([]);
-      setSessions([]);
-    }
-  }, [user?.id]);
-
-  // Jumlah diary diambil dari cache bersama DiaryList agar tidak fetch ulang.
-  useEffect(() => {
+    if (!userId) return;
     let cancelled = false;
-
-    getCachedJson<unknown[]>(DIARY_CACHE_KEY, '/api/diary')
-      .then((data) => {
-        if (!cancelled) setDiaryCount(data.length);
-      })
-      .catch(() => {
-        // Biarkan 0 bila diary belum bisa dimuat.
-      });
-
+    void Promise.allSettled([listHealthSessions(userId), listDoctorLetters(userId), listDiaryEntries(userId)]).then(([history, letters, diary]) => {
+      if (cancelled) return;
+      setSessions(history.status === 'fulfilled' ? history.value.sessions : readSessions<SessionHistoryItem>(userId));
+      if (letters.status === 'fulfilled') setSavedLetters(letters.value);
+      if (diary.status === 'fulfilled') setDiaryCount(diary.value.length);
+      setLoadError([history, letters, diary].some(item => item.status === 'rejected') || (history.status === 'fulfilled' && history.value.pending > 0));
+    });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userId, retries]);
 
   const hour = new Date().getHours();
   const greeting = hour < 11 ? 'Pagi' : hour < 15 ? 'Siang' : hour < 18 ? 'Sore' : 'Malam';
@@ -269,9 +260,15 @@ export default function DashboardPage() {
   }, [sessions]);
 
   return (
-    <AuthGuard>
+    <>
       <div className="min-h-[70vh] bg-surface">
         <div className="mx-auto max-w-6xl space-y-6 px-5 py-8 sm:space-y-8 sm:px-8 sm:py-12">
+          {loadError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-line bg-warning-soft p-3 text-sm text-warning-strong">
+              Sebagian riwayat belum bisa disinkronkan.
+              <button type="button" onClick={() => setRetries(n => n + 1)} className="font-semibold underline">Coba lagi</button>
+            </div>
+          )}
           <header className="max-w-2xl">
             <p className="text-xs font-bold uppercase tracking-[.16em] text-brand-500">
               Ruang pribadimu
@@ -300,7 +297,8 @@ export default function DashboardPage() {
                   Ceritakan gejalanya dengan bahasamu sendiri. Medivue akan bantu menyusun langkah awal yang lebih jelas.
                 </p>
                 <Link
-                  href="/checkin"
+                  href="/checkin?new=1"
+                  onClick={() => { if (user) clearCheckinProgress(user.id); }}
                   className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-brand-700 transition hover:bg-brand-50"
                 >
                   Cek gejala baru <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -337,7 +335,7 @@ export default function DashboardPage() {
                 label="Catatan dokter"
                 value={`${savedLetters.length}`}
                 helper={savedLetters.length > 0 ? 'catatan untuk konsultasi' : 'belum ada catatan tersimpan'}
-                href={savedLetters.length > 0 ? '#catatan' : '/checkin'}
+                href={savedLetters.length > 0 ? '#catatan' : '/checkin?new=1'}
                 actionLabel={savedLetters.length > 0 ? 'Lihat catatan' : 'Buat catatan'}
               />
               <CategoryCard
@@ -466,7 +464,8 @@ export default function DashboardPage() {
                     Setelah kamu mengecek gejala, ringkasannya akan muncul di sini.
                   </p>
                   <Link
-                    href="/checkin"
+                    href="/checkin?new=1"
+                    onClick={() => { if (user) clearCheckinProgress(user.id); }}
                     className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-700"
                   >
                     Mulai cek gejala <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -583,6 +582,6 @@ export default function DashboardPage() {
       {showBreathingModal && (
         <BreathingModal onClose={() => setShowBreathingModal(false)} />
       )}
-    </AuthGuard>
+    </>
   );
 }

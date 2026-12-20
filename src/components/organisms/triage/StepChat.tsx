@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import Link from 'next/link';
 import {
@@ -8,20 +8,23 @@ import {
   ArrowRight,
   Check,
   ClipboardList,
-  Loader2,
   Sparkles,
   X,
 } from 'lucide-react';
 import AnxietySlider from '@/components/molecules/triage/AnxietySlider';
+import { Skeleton, SkeletonLines } from '@/components/atoms/Skeleton';
 import InteractiveAiChat from './InteractiveAiChat';
-import { clearCheckinDraft, readCheckinDraft, readProfileCache, clearTriageSession, readTriageSession, readSessions, saveCheckinDraft, saveSessions, saveTriageSession } from '@/lib/storage';
+import { clearCheckinDraft, clearCheckinProgress, readCheckinDraft, readProfileCache, readTriageSession, readSessions, saveCheckinDraft, saveSessions, saveTriageSession } from '@/lib/storage';
 import type { SymptomPayload, TriageResult } from '@/types/triage';
 import type { SessionHistoryItem } from '@/types/session';
 import type { UserProfile } from '@/types/user';
+import { BPJS_OPTIONS } from '@/lib/bpjs';
+import { saveHealthSession } from '@/lib/supabase/records';
+import { authenticatedFetch } from '@/lib/supabase/authenticatedFetch';
 
 type Stage = 'questions' | 'review';
 
-const TOTAL_STEPS = 5;
+const TOTAL_STEPS = 6;
 const NO_ACCOMPANYING = 'Tidak ada keluhan lain';
 
 const INITIAL_FORM: SymptomPayload = {
@@ -38,6 +41,7 @@ const STEP_META = [
   { title: 'Keparahan', helper: 'Seberapa mengganggu aktivitasmu?' },
   { title: 'Gejala penyerta', helper: 'Boleh lebih dari satu.' },
   { title: 'Tingkat kecemasan', helper: 'Supaya kami bisa menyesuaikan nada.' },
+  { title: 'Informasi BPJS', helper: 'Sesuaikan akses layanan kesehatan.' },
 ];
 
 const SYMPTOM_CHIPS = [
@@ -95,57 +99,56 @@ const ACCOMPANYING_OPTIONS = [
 
 const ANXIETY_LABELS = ['Sangat tenang', 'Sedikit khawatir', 'Cukup cemas', 'Cemas tinggi', 'Sangat panik'];
 
+// AuthGuard mounts this form once the browser has resolved the signed-in user.
+function readInitialCheckin(userId: string) {
+  const initial = { stage: 'questions' as Stage, stepIndex: 0, formData: INITIAL_FORM, result: null as TriageResult | null, sessionId: '', createdAt: '' };
+  if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('new') === '1') return initial;
+  const session = readTriageSession(userId);
+  if (session) {
+    return { ...initial, formData: { ...INITIAL_FORM, ...(session.formData as SymptomPayload) }, result: session.result as TriageResult, sessionId: session.id ?? crypto.randomUUID(), createdAt: session.createdAt ?? new Date().toISOString() };
+  }
+  const draft = readCheckinDraft(userId);
+  if (!draft) return initial;
+  const formData = { ...INITIAL_FORM, ...(draft.formData as SymptomPayload) };
+  if (typeof formData.mainSymptom !== 'string' || (draft.stage === 'intro' && !formData.mainSymptom.trim())) return initial;
+  const needsBpjsAnswer = draft.stage === 'review' && !formData.bpjsPreference;
+  const stage: Stage = draft.stage === 'review' && !needsBpjsAnswer ? 'review' : 'questions';
+  return { ...initial, formData, stage, stepIndex: needsBpjsAnswer ? TOTAL_STEPS - 1 : draft.stepIndex };
+}
+
 export default function StepChat() {
   const { user, profile } = useAuth();
-  const [stage, setStage] = useState<Stage>('questions');
-  const [stepIndex, setStepIndex] = useState(0);
-  const [formData, setFormData] = useState<SymptomPayload>(INITIAL_FORM);
-  const [symptomInput, setSymptomInput] = useState('');
+  const userId = user?.id ?? '';
+  const [initial] = useState(() => readInitialCheckin(userId));
+  const [stage, setStage] = useState<Stage>(initial.stage);
+  const [stepIndex, setStepIndex] = useState(initial.stepIndex);
+  const [formData, setFormData] = useState(initial.formData);
+  const [symptomInput, setSymptomInput] = useState(initial.formData.mainSymptom);
   const [accompanyingInput, setAccompanyingInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [result, setResult] = useState<TriageResult | null>(null);
+  const [isTakingLonger, setIsTakingLonger] = useState(false);
+  const analysisRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => analysisRequest.current?.abort(), []);
+  const [result, setResult] = useState(initial.result);
+  const [sessionId, setSessionId] = useState(initial.sessionId);
+  const [createdAt, setCreatedAt] = useState(initial.createdAt);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showAuthPrompt, setShowAuthPrompt] = useState(false);
-  const [isDraftReady, setIsDraftReady] = useState(false);
-
-  // Pulihkan sesi triase aktif dulu agar refresh di tengah tanya jawab AI
-  // tetap di chat; kalau tidak ada, pulihkan draft check-in seperti biasa.
   useEffect(() => {
-    try {
-      const session = readTriageSession();
-      if (session) {
-        setFormData({ ...INITIAL_FORM, ...(session.formData as SymptomPayload) });
-        setResult(session.result as TriageResult);
-        setIsDraftReady(true);
-        return;
-      }
-      const draft = readCheckinDraft();
-      if (draft) {
-        const restored = { ...INITIAL_FORM, ...(draft.formData as SymptomPayload) };
-        const hasAnswers =
-          Boolean(restored.mainSymptom?.trim()) || draft.stage !== 'intro';
-        if (hasAnswers) {
-          setFormData(restored);
-          // Draft lama bisa menyimpan stage 'intro'; sekarang langsung ke pertanyaan.
-          setStage(draft.stage === 'review' ? 'review' : 'questions');
-          setStepIndex(draft.stepIndex);
-          setSymptomInput(restored.mainSymptom ?? '');
-        }
-      }
-    } catch {
-      // Abaikan draft rusak dan mulai dari awal.
-    } finally {
-      setIsDraftReady(true);
-    }
-  }, []);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('new') !== '1') return;
+    clearCheckinProgress(userId);
+    url.searchParams.delete('new');
+    window.history.replaceState(window.history.state, '', url);
+  }, [userId]);
 
   // Simpan otomatis setiap ada perubahan, kecuali saat hasil sudah keluar
   // atau form masih kosong di tahap awal.
   useEffect(() => {
-    if (!isDraftReady || result) return;
+    if (result || !userId) return;
     if (stepIndex === 0 && !formData.mainSymptom?.trim()) return;
-    saveCheckinDraft({ stage, stepIndex, formData });
-  }, [isDraftReady, stage, stepIndex, formData, result]);
+    saveCheckinDraft(userId, { stage, stepIndex, formData });
+  }, [stage, stepIndex, formData, result, userId]);
 
   const updateForm = (patch: Partial<SymptomPayload>) => {
     setFormData((previous) => ({ ...previous, ...patch }));
@@ -214,6 +217,10 @@ export default function StepChat() {
     }
 
     if (stepIndex === TOTAL_STEPS - 1) {
+      if (!formData.bpjsPreference) {
+        setErrorMessage('Pilih salah satu jawaban, termasuk pilihan untuk tidak menjawab.');
+        return;
+      }
       setStage('review');
       return;
     }
@@ -233,18 +240,22 @@ export default function StepChat() {
   };
 
   const handleSubmit = async () => {
+    if (analysisRequest.current) return;
     setErrorMessage(null);
 
     // Proteksi login: jika user belum terautentikasi, simpan draft dulu
     // supaya jawaban tidak hilang saat kembali dari halaman login,
     // lalu tampilkan modal login.
     if (!user) {
-      saveCheckinDraft({ stage, stepIndex, formData });
       setShowAuthPrompt(true);
       return;
     }
 
+    const controller = new AbortController();
+    analysisRequest.current = controller;
+    setIsTakingLonger(false);
     setIsLoading(true);
+    const slowTimer = setTimeout(() => setIsTakingLonger(true), 4_000);
     setShowAuthPrompt(false);
 
     // Sertakan profil kesehatan sebagai konteks personalisasi AI bila ada.
@@ -260,10 +271,11 @@ export default function StepChat() {
     };
 
     try {
-      const response = await fetch('/api/triage', {
+      const response = await authenticatedFetch('/api/triage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18_000)]),
       });
 
       const json = await response.json();
@@ -271,30 +283,46 @@ export default function StepChat() {
         throw new Error(json.error || 'Gagal memproses data gejala');
       }
 
+      if (controller.signal.aborted) return;
+      const id = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      setSessionId(id);
+      setCreatedAt(createdAt);
       setResult(json.data as TriageResult);
-      clearCheckinDraft();
-      saveTriageSession({ formData, result: json.data });
+      clearCheckinDraft(user.id);
+      saveTriageSession(user.id, { id, createdAt, formData, result: json.data });
 
       try {
         const session: SessionHistoryItem = {
-          id: `session-${Date.now()}`,
+          id,
           symptomName: formData.mainSymptom,
           duration: formData.duration || 'Beberapa saat',
           urgencyLevel: json.data.urgencyLevel,
           reasoning: json.data.reasoning,
-          createdAt: new Date().toISOString(),
+          createdAt,
           doctorSummary: json.data.doctorSummary,
+          formData,
+          result: json.data,
         };
         const existing = readSessions<SessionHistoryItem>(user.id);
         saveSessions(user.id, [session, ...existing]);
+        void saveHealthSession(user.id, session, formData, json.data).then(() => {
+          saveSessions(user.id, readSessions<SessionHistoryItem>(user.id).filter(item => item.id !== session.id));
+        }).catch(() => {
+          // Pending owned history will be retried when opening the dashboard.
+        });
       } catch (storageError) {
         console.warn('Gagal menyimpan sesi ke riwayat lokal:', storageError);
       }
     } catch (error: unknown) {
-      setErrorMessage(
-        error instanceof Error ? error.message : 'Terjadi gangguan jaringan. Coba lagi.'
-      );
+      if (!controller.signal.aborted) {
+        setErrorMessage(error instanceof Error && error.message.startsWith('Analisis belum selesai')
+          ? error.message
+          : 'Hasil belum bisa ditampilkan. Jawabanmu masih di sini. Coba analisis lagi.');
+      }
     } finally {
+      clearTimeout(slowTimer);
+      analysisRequest.current = null;
       setIsLoading(false);
     }
   };
@@ -304,8 +332,7 @@ export default function StepChat() {
   };
 
   const handleReset = () => {
-    clearCheckinDraft();
-    clearTriageSession();
+    clearCheckinProgress(userId);
     setResult(null);
     setStage('questions');
     setStepIndex(0);
@@ -318,7 +345,7 @@ export default function StepChat() {
   if (result) {
     return (
       <div className="h-dvh w-full overflow-hidden">
-        <InteractiveAiChat result={result} formData={formData} onReset={handleReset} />
+        <InteractiveAiChat result={result} formData={formData} sessionId={sessionId} createdAt={createdAt} onReset={handleReset} />
       </div>
     );
   }
@@ -419,6 +446,7 @@ export default function StepChat() {
                   {stepIndex === 2 && 'Seberapa besar gejala mengganggu aktivitasmu?'}
                   {stepIndex === 3 && 'Ada gejala lain yang menyertai?'}
                   {stepIndex === 4 && 'Seberapa cemas kamu tentang kondisi ini?'}
+                  {stepIndex === 5 && 'Apakah kamu menggunakan BPJS Kesehatan?'}
                 </h1>
                 <p className="mt-2 text-sm leading-6 text-slate-600">
                   {stepIndex === 0 && 'Ceritakan dengan bahasamu sendiri, atau pilih salah satu pilihan cepat.'}
@@ -426,6 +454,7 @@ export default function StepChat() {
                   {stepIndex === 2 && 'Pilih yang paling menggambarkan kondisimu saat ini, bukan yang paling buruk.'}
                   {stepIndex === 3 && 'Pilih semua yang terasa. Kalau tidak ada, pilih “Tidak ada keluhan lain”.'}
                   {stepIndex === 4 && 'Tidak ada jawaban benar atau salah. Kami memakai ini untuk menyesuaikan nada dan saran.'}
+                  {stepIndex === 5 && 'Informasi ini membantu Medivue menyesuaikan rekomendasi akses layanan kesehatan dengan kebutuhanmu.'}
                 </p>
 
                 <div className="mt-6">
@@ -594,6 +623,31 @@ export default function StepChat() {
                       </p>
                     </div>
                   )}
+
+                  {stepIndex === 5 && (
+                    <div className="space-y-2.5" role="group" aria-label="Informasi BPJS Kesehatan">
+                      {BPJS_OPTIONS.map((option) => {
+                        const selected = formData.bpjsPreference === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => { updateForm({ bpjsPreference: option.value }); setErrorMessage(null); }}
+                            className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3.5 text-left transition ${selected ? 'border-brand-500 bg-[#e1f4f4] text-brand-900' : 'border-slate-200 bg-white text-slate-800 hover:border-brand-200 hover:bg-surface'}`}
+                          >
+                            <span aria-hidden="true" className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-brand-500 bg-brand-500 text-white' : 'border-slate-300 bg-white'}`}>
+                              {selected && <Check className="h-3 w-3" />}
+                            </span>
+                            <span>
+                              <span className="block text-sm font-semibold">{option.label}</span>
+                              <span className="mt-0.5 block text-xs leading-5 text-slate-600">{option.description}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {errorMessage && (
@@ -635,6 +689,7 @@ export default function StepChat() {
           <button
             type="button"
             onClick={() => editStep(TOTAL_STEPS - 1)}
+            disabled={isLoading}
             className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-brand-700"
           >
             <ArrowLeft className="h-4 w-4" /> Ubah jawaban
@@ -667,6 +722,7 @@ export default function StepChat() {
                   value: `${formData.anxietyBefore ?? 3}/5 · ${ANXIETY_LABELS[(formData.anxietyBefore ?? 3) - 1]}`,
                   step: 4,
                 },
+                { label: 'Informasi BPJS', value: BPJS_OPTIONS.find((option) => option.value === formData.bpjsPreference)?.label ?? '—', step: 5 },
               ].map((row) => (
                 <div key={row.label} className="flex items-start justify-between gap-4 px-4 py-3.5">
                   <div className="min-w-0">
@@ -676,6 +732,7 @@ export default function StepChat() {
                   <button
                     type="button"
                     onClick={() => editStep(row.step)}
+                    disabled={isLoading}
                     className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-brand-700 transition hover:bg-surface"
                   >
                     Ubah
@@ -700,23 +757,38 @@ export default function StepChat() {
               type="button"
               onClick={handleSubmit}
               disabled={isLoading}
-              className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-brand-950/10 transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+              aria-busy={isLoading}
+              aria-describedby="analysis-feedback"
+              className="relative mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 overflow-hidden rounded-xl bg-brand-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition enabled:hover:bg-brand-700 disabled:cursor-progress"
             >
               {isLoading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Menganalisis keluhan...
+                  <Skeleton className="h-2.5 w-6" />
+                  Menganalisis jawabanmu…
                 </>
               ) : (
                 <>
                   <Sparkles className="h-4 w-4 text-white" />
-                  Analisis sekarang
+                  {errorMessage ? 'Coba analisis lagi' : 'Analisis sekarang'}
                 </>
               )}
             </button>
-            <p className="mt-3 text-center text-[11px] text-slate-500">
-              Proses ini memeriksa tanda bahaya terlebih dahulu, lalu menyusun langkah awal.
+            <p id="analysis-feedback" role="status" aria-atomic="true" className="mt-3 min-h-5 text-center text-xs leading-5 text-slate-600">
+              {isLoading
+                ? isTakingLonger ? 'Hasilnya masih diproses. Jawabanmu sudah tersimpan di perangkat ini.' : 'Setelah analisis selesai, hasil dan langkah berikutnya akan terbuka di chat.'
+                : 'Medivue akan memeriksa tanda bahaya dan merangkum langkah awal untukmu.'}
             </p>
+            {isLoading && (
+              <>
+                <div aria-hidden="true" className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-slate-300">
+                  <Skeleton className="mb-4 h-5 w-28" />
+                  <SkeletonLines />
+                </div>
+                <button type="button" onClick={() => analysisRequest.current?.abort()} className="mx-auto mt-1 block rounded-md px-3 py-2 text-xs font-semibold text-brand-700 hover:underline">
+                  Batalkan analisis
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

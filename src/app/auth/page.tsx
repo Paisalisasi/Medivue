@@ -1,21 +1,27 @@
 'use client';
 
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
+import { getOAuthErrorMessage, sanitizeRedirectPath } from '@/lib/auth/security';
 import Logo from '@/components/atoms/brand/Logo';
+import { PageSkeleton, Skeleton } from '@/components/atoms/Skeleton';
+import { useFeedback } from '@/contexts/FeedbackContext';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  HeartPulse,
-  Loader2,
+  History,
+  Eye,
+  EyeOff,
+  LogIn,
+  UserPlus,
+  ClipboardList,
   Lock,
   Mail,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 
 /** Logo Google resmi (empat warna) untuk tombol OAuth. */
@@ -43,22 +49,67 @@ function GoogleIcon({ className = 'h-4 w-4' }: { className?: string }) {
 }
 
 function AuthContent() {
+  const notify = useFeedback();
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
+  const [lockoutRemaining, setLockoutRemaining] = useState(0);
+  const isLockedOut = isLogin && lockoutRemaining > 0;
 
-  const { signIn, signUp, signInWithGoogle } = useAuth();
+  const { user, isLoading, signIn, signUp, signInWithGoogle } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawRedirect = searchParams.get('redirect');
-  const redirectPath =
-    rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
-      ? rawRedirect
-      : '/dashboard';
+  const redirectPath = sanitizeRedirectPath(rawRedirect);
+  const oauthErrorCode = searchParams.get('oauth_error');
+
+  useEffect(() => {
+    const mapped = getOAuthErrorMessage(oauthErrorCode);
+    if (!mapped) return;
+    queueMicrotask(() => {
+      setErrorMsg(mapped);
+      setIsGoogleLoading(false);
+    });
+
+    // Bersihkan parameter error dari URL agar tidak muncul ulang saat refresh.
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete('oauth_error');
+    window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+  }, [oauthErrorCode]);
+
+  useEffect(() => {
+    // Reset status loading bila pengguna menekan tombol Back dari halaman Google (bfcache).
+    const handlePageShow = () => setIsGoogleLoading(false);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
+  useEffect(() => {
+    if (!lockoutUntil) {
+      setLockoutRemaining(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((lockoutUntil - Date.now()) / 1000));
+      setLockoutRemaining(remaining);
+      if (remaining <= 0) setLockoutUntil(null);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutUntil]);
+
+  useEffect(() => {
+    if (!isLoading && user) {
+      router.replace(redirectPath);
+    }
+  }, [isLoading, user, router, redirectPath]);
 
   const switchMode = (nextIsLogin: boolean) => {
     setIsLogin(nextIsLogin);
@@ -70,6 +121,11 @@ function AuthContent() {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    if (isLogin && isLockedOut) {
+      setErrorMsg(`Terlalu banyak percobaan gagal. Coba lagi dalam ${lockoutRemaining} detik.`);
+      return;
+    }
 
     if (!email || !password) {
       setErrorMsg('Mohon isi email dan kata sandi.');
@@ -85,26 +141,31 @@ function AuthContent() {
 
     try {
       if (isLogin) {
-        const { error } = await signIn(email, password);
+        const { error, retryAfterSeconds } = await signIn(email, password);
         if (error) {
           const lower = error.message.toLowerCase();
-          if (lower.includes('email not confirmed')) {
+          if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
+            setLockoutUntil(Date.now() + retryAfterSeconds * 1000);
+            setLockoutRemaining(retryAfterSeconds);
+            setErrorMsg(`${error.message} Coba lagi dalam ${retryAfterSeconds} detik.`);
+          } else if (lower.includes('email not confirmed')) {
             setErrorMsg(
-              'Email belum dikonfirmasi! Silakan periksa inbox/spam email Anda untuk link konfirmasi, atau matikan opsi "Confirm email" di pengaturan Supabase.'
+              'Email belum dikonfirmasi. Silakan periksa kotak masuk atau spam untuk tautan verifikasi.'
             );
           } else if (lower.includes('invalid login credentials')) {
             setErrorMsg(
-              'Email atau kata sandi tidak cocok. Jika baru mendaftar, pastikan email sudah dikonfirmasi (atau matikan Confirm email di Supabase).'
+              'Email atau kata sandi tidak cocok. Jika baru mendaftar, pastikan email sudah dikonfirmasi.'
             );
           } else {
             setErrorMsg(error.message);
           }
         } else {
-          window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: true } }));
-          router.push(redirectPath);
+          setLockoutUntil(null);
+          setLockoutRemaining(0);
+          notify('Login berhasil.', redirectPath);
         }
       } else {
-        const { error, session, user } = await signUp(email, password);
+        const { error, session, user } = await signUp(email, password, redirectPath);
         if (error) {
           setErrorMsg(error.message);
         } else if (user && (!user.identities || user.identities.length === 0)) {
@@ -114,14 +175,10 @@ function AuthContent() {
         } else if (!session) {
           // Supabase mewajibkan email confirmation
           setSuccessMsg(
-            'Pendaftaran berhasil! Email konfirmasi telah dikirim. Mohon buka email Anda dan klik tautan verifikasi sebelum masuk (atau matikan "Confirm email" di dashboard Supabase untuk testing).'
+            'Pendaftaran berhasil! Buka email konfirmasi dan klik tautan verifikasi untuk melanjutkan.'
           );
         } else {
-          setSuccessMsg('Pendaftaran berhasil! Mengalihkan ke dashboard...');
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('medivue:page-loading', { detail: { active: true } }));
-            router.push(redirectPath);
-          }, 1200);
+          notify('Akun berhasil dibuat.', redirectPath);
         }
       }
     } catch (err) {
@@ -144,90 +201,88 @@ function AuthContent() {
     }
   };
 
+  if (isLoading || user) {
+    return <PageSkeleton form label="Memeriksa sesi" />;
+  }
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 pb-10 pt-2 sm:px-8 sm:pb-16 sm:pt-4">
-      <Link
-        href="/"
-        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-brand-700 shadow-xs transition hover:border-brand-300 hover:bg-brand-50"
-      >
-        <ArrowLeft className="h-4 w-4" /> Kembali ke beranda
-      </Link>
-
-      <div className="mt-5 grid overflow-hidden rounded-[2rem] border border-line bg-white shadow-[0_32px_100px_-52px_rgba(22,39,61,.45)] sm:mt-6 lg:grid-cols-[.95fr_1.05fr]">
-        {/* Panel kiri: alasan akun */}
-        <aside className="relative hidden overflow-hidden bg-brand-700 p-9 text-white lg:flex lg:flex-col lg:justify-between">
-          <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full border border-white/10" />
-          <div className="pointer-events-none absolute -bottom-24 -left-16 h-64 w-64 rounded-full border border-white/10" />
-
-          <div className="relative">
-            <Logo size="md" inverted />
-            <h2 className="mt-10 max-w-sm text-3xl font-semibold leading-tight tracking-[-.035em]">
-              Riwayat kesehatanmu, lebih rapi dan mudah ditemukan.
+    <div className="min-h-svh bg-[#f1faf6]">
+      <div className="mx-auto grid min-h-svh max-w-[1600px] lg:grid-cols-[.44fr_.56fr]">
+        <aside className="hidden bg-[#e1f4f4] px-8 py-10 text-[#1b365d] lg:flex lg:flex-col lg:justify-center xl:px-12">
+          <div className="mx-auto w-full max-w-xl">
+            <div className="mb-9 flex flex-col items-center gap-3">
+              <Logo size="lg" className="!h-16" />
+              <p className="text-center text-sm font-semibold">AI Health Navigation & Wellbeing Companion</p>
+            </div>
+            <h2 className="text-3xl font-semibold leading-tight tracking-[-.035em] xl:text-4xl">
+              Pahami gejalamu, jalani hari dengan lebih tenang.
             </h2>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-white/70">
-              Akun membuat pengecekan dan catatanmu tersimpan rapi, tanpa mengubah cara Medivue
-              membantu — tetap tenang, tetap sederhana.
+            <p className="mt-4 text-sm leading-6 xl:text-base">
+              Kenali kondisi kesehatanmu, simpan riwayat pemeriksaan, dan temukan langkah selanjutnya bersama Medivue.
             </p>
-
-            <ul className="mt-8 space-y-3.5">
+            <ul className="mt-6 space-y-3">
               {[
-                { icon: HeartPulse, text: 'Riwayat cek gejala dalam satu tempat' },
-                { icon: Sparkles, text: 'Ringkasan siap dibawa ke dokter' },
-                { icon: ShieldCheck, text: 'Data kesehatan dilindungi Row Level Security' },
-              ].map(({ icon: Icon, text }) => (
-                <li key={text} className="flex items-start gap-3 text-sm text-white/90">
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15 ring-1 ring-white/25">
-                    <Icon className="h-4 w-4 text-white" />
-                  </span>
-                  {text}
+                { icon: History, title: 'Riwayat kesehatan dalam satu tempat', text: 'Akses kembali hasil cek gejalamu kapan saja.' },
+                { icon: ClipboardList, title: 'Ringkasan siap dibawa ke dokter', text: 'Mudahkan konsultasi dengan ringkasan gejala yang terorganisir.' },
+                { icon: ShieldCheck, title: 'Privasi kesehatanmu adalah prioritas', text: 'Kelola informasi kesehatan melalui akun pribadimu.' },
+              ].map(({ icon: Icon, title, text }) => (
+                <li key={title} className="flex items-center gap-4 rounded-2xl bg-[#c6eaf1] p-4">
+                  <Icon className="h-8 w-8 shrink-0" />
+                  <div className="border-l border-[#1b365d]/20 pl-4">
+                    <p className="text-sm font-semibold">{title}</p>
+                    <p className="mt-1 text-xs leading-5">{text}</p>
+                  </div>
                 </li>
               ))}
             </ul>
+            <div className="mt-3 flex items-start gap-3 rounded-2xl bg-[#005b96] p-4 text-white">
+              <AlertCircle className="mt-1 h-6 w-6 shrink-0 text-[#ffcbca]" />
+              <div>
+                <p className="text-sm font-semibold">Informasi penting</p>
+                <p className="mt-1 text-xs leading-5 text-white/90">Medivue memberi informasi awal, bukan diagnosis. Selalu utamakan pemeriksaan tenaga medis.</p>
+              </div>
+            </div>
           </div>
-
-          <p className="relative mt-10 border-t border-white/10 pt-5 text-xs leading-5 text-white/60">
-            Medivue memberi informasi awal, bukan diagnosis. Selalu utamakan pemeriksaan tenaga
-            medis.
-          </p>
         </aside>
 
         {/* Panel kanan: form */}
-        <div className="p-6 sm:p-9">
+        <div className="flex flex-col justify-center px-4 py-8 sm:px-8 lg:px-10 xl:px-14">
+          <div className="mx-auto w-full max-w-2xl rounded-[1.75rem] border border-[#dce5e4] bg-white p-6 shadow-sm sm:p-9 lg:p-10">
           <div className="lg:hidden">
             <Logo size="md" />
           </div>
 
           <div className="mt-6 lg:mt-0">
-            <h1 className="text-2xl font-semibold tracking-[-.03em] text-brand-700 sm:text-3xl">
+            <h1 className="text-2xl font-semibold tracking-[-.03em] text-[#1b365d] sm:text-3xl">
               {isLogin ? 'Selamat datang kembali.' : 'Buat akun Medivue.'}
             </h1>
             <p className="mt-2 text-sm leading-6 text-slate-600">
               {isLogin
-                ? 'Masuk untuk melanjutkan riwayat cek gejala dan catatan harianmu.'
-                : 'Daftar untuk menyimpan riwayat pengecekan dan diary gejala.'}
+                ? 'Masuk untuk mulai cek gejala dan mengakses catatan harianmu.'
+                : 'Buat akun untuk mulai cek gejala dan menyimpan riwayat kesehatanmu.'}
             </p>
           </div>
 
-          <div className="mt-6 grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-sm font-semibold">
+          <div className="mt-6 grid grid-cols-2 rounded-xl border border-[#d8e9e9] bg-[#f1faf6] p-1.5 text-sm font-semibold">
             <button
               type="button"
               onClick={() => switchMode(true)}
               aria-pressed={isLogin}
-              className={`rounded-lg py-2.5 transition ${
-                isLogin ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              className={`flex items-center justify-center gap-2 rounded-lg px-2 py-3 transition ${
+                isLogin ? 'bg-white text-[#1b365d] shadow-sm ring-1 ring-[#d8e9e9]' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              Masuk
+              <LogIn className="h-4 w-4" /> Masuk
             </button>
             <button
               type="button"
               onClick={() => switchMode(false)}
               aria-pressed={!isLogin}
-              className={`rounded-lg py-2.5 transition ${
-                !isLogin ? 'bg-white text-brand-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              className={`flex items-center justify-center gap-2 rounded-lg px-2 py-3 transition ${
+                !isLogin ? 'bg-white text-[#1b365d] shadow-sm ring-1 ring-[#d8e9e9]' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              Daftar
+              <UserPlus className="h-4 w-4" /> Daftar
             </button>
           </div>
 
@@ -241,7 +296,7 @@ function AuthContent() {
             >
               {isGoogleLoading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <Skeleton className="h-3 w-5 text-slate-400" />
                   Menghubungkan ke Google...
                 </>
               ) : (
@@ -268,7 +323,10 @@ function AuthContent() {
                 className="flex items-start gap-2.5 rounded-xl border border-danger-line bg-danger-soft p-3.5 text-xs leading-5 text-danger-strong"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
-                <span>{errorMsg}</span>
+                <span>
+                  {errorMsg}
+                  {isLockedOut ? ` (tunggu ${lockoutRemaining} detik)` : ''}
+                </span>
               </div>
             )}
 
@@ -296,7 +354,8 @@ function AuthContent() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="nama@email.com"
-                  className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-4 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                  disabled={isLockedOut}
+                  className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-4 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
             </div>
@@ -319,49 +378,53 @@ function AuthContent() {
                 <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   id="password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   required
                   autoComplete={isLogin ? 'current-password' : 'new-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={isLogin ? 'Kata sandi' : 'Minimal 8 karakter'}
-                  className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-4 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+                  disabled={isLockedOut}
+                  className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-12 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 />
+                <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'} className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-slate-500 hover:text-[#1b365d]">
+                  {showPassword ? <Eye className="h-5 w-5" /> : <EyeOff className="h-5 w-5" />}
+                </button>
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-500 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-brand-700/25 transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSubmitting ? (
-                'Memproses...'
-              ) : isLogin ? (
-                <>
-                  Masuk sekarang <ArrowRight className="h-4 w-4" />
-                </>
-              ) : (
-                <>
-                  Buat akun Medivue <ArrowRight className="h-4 w-4" />
-                </>
-              )}
-            </button>
+            <div className="grid grid-cols-2 gap-3 pt-4">
+              <Link href="/" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[#c6e1e3] bg-[#e1f4f4] px-3 py-3 text-sm font-semibold text-[#1b365d] transition hover:bg-[#c6eaf1]">
+                <ArrowLeft className="h-4 w-4" /> Kembali
+              </Link>
+              <button
+                type="submit"
+                disabled={isSubmitting || isGoogleLoading || isLockedOut}
+                aria-busy={isSubmitting}
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#1b365d] px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-brand-700/25 transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isSubmitting ? (
+                  <><Skeleton className="h-2.5 w-6" />{isLogin ? 'Sedang masuk…' : 'Membuat akun…'}</>
+                ) : isLockedOut ? (
+                  <>Tunggu {lockoutRemaining} dtk</>
+                ) : isLogin ? (
+                  <>
+                    Masuk <ArrowRight className="h-4 w-4" />
+                  </>
+                ) : (
+                  <>
+                    Daftar <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+            </div>
 
             <p className="flex items-start gap-2 text-[11px] leading-5 text-slate-500">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
               Privasi data kesehatan dilindungi Row Level Security (RLS).
             </p>
+            <p className="text-xs leading-5 text-slate-500 lg:hidden">Medivue memberi informasi awal. Selalu utamakan pemeriksaan tenaga medis.</p>
           </form>
-
-          <div className="mt-6 border-t border-slate-100 pt-4">
-            <p className="text-xs leading-5 text-slate-500">
-              Belum siap punya akun? Kamu tetap bisa{' '}
-              <Link href="/checkin" className="font-semibold text-brand-700 hover:underline">
-                cek gejala sebagai tamu
-              </Link>
-              . Riwayat tamu tersimpan di browser perangkat ini.
-            </p>
           </div>
         </div>
       </div>
@@ -372,11 +435,7 @@ function AuthContent() {
 export default function AuthPage() {
   return (
     <Suspense
-      fallback={
-        <div className="mx-auto flex min-h-[50vh] max-w-6xl items-center justify-center px-5 text-sm text-slate-500">
-          Memuat halaman masuk...
-        </div>
-      }
+      fallback={<PageSkeleton form label="Memuat halaman masuk" />}
     >
       <AuthContent />
     </Suspense>

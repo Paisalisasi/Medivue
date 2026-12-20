@@ -14,9 +14,9 @@ Karakteristik arsitektur saat ini:
 - **Satu aplikasi Next.js** untuk frontend dan backend (route handlers di `src/app/api`).
 - **AI opsional**: Google Gemini dipakai jika `GEMINI_API_KEY` tersedia; jika tidak, seluruh alur tetap berjalan lewat **fallback engine rule-based**.
 - **Safety-first**: deteksi red flag deterministik dijalankan **sebelum** AI, lalu output AI divalidasi oleh safety layer.
-- **Guest-first**: pengguna dapat memakai check-in tanpa akun. Riwayat sesi dan surat dokter disimpan di **`localStorage`**.
+- **Akun pribadi**: check-in, riwayat, diary dan surat dokter menggunakan akun Supabase. Draft aktif dan antrean sinkronisasi riwayat dibatasi berdasarkan ID akun di browser.
 - **Supabase** terpasang untuk autentikasi dan memiliki skema database + RLS, tetapi fitur riwayat/diary **belum memakai Supabase** sebagai penyimpanan utama.
-- **Chat interaktif** setelah triage memakai respons teks biasa (bukan streaming token asli; server mengirim teks utuh sebagai body response).
+- **Chat interaktif** meneruskan teks dari Gemini ke browser begitu bagian pertama tersedia.
 
 ---
 
@@ -67,7 +67,7 @@ Prinsip penting:
 
 - **API key Gemini hanya di server** (`GEMINI_API_KEY`), tidak pernah dikirim ke browser.
 - **Supabase anon key** aman di browser karena akses data dibatasi RLS.
-- **`SUPABASE_SERVICE_ROLE_KEY`** hanya untuk konteks server (`src/lib/supabase/server.ts`), saat ini belum dipakai oleh route handler mana pun.
+- Server memakai public/anon key dengan JWT pengguna. Service-role key tidak diperlukan oleh aplikasi.
 
 ---
 
@@ -189,7 +189,7 @@ POST /api/triage
    │                                           (tanpa memanggil AI)
    ├─ 3. GEMINI_API_KEY tersedia?
    │      ├─ ya  ─► Gemini generateContent (JSON schema, temp 0.2, max 1200)
-   │      │          └─ error ─► createFallbackTriageResult()
+   │      │          └─ error atau batas 12 detik ─► 503, draft bisa dicoba lagi
    │      └─ tidak ─► createFallbackTriageResult()
    └─ 4. validateAndEnforceSafety(aiResult, ruleCheck)
           └─► { success: true, data: TriageResult }
@@ -237,9 +237,9 @@ POST /api/chat
    ├─ Ambil maksimal 12 pesan historis (MAX_CHAT_HISTORY)
    ├─ GEMINI_API_KEY valid?
    │    ├─ ya  ─► buildChatSystemInstruction(triageContext)
-   │    │          └─ generateContent (temp 0.45, max 900)
+   │    │          └─ generateContentStream (temp 0.45, max 900)
    │    │             └─ sukses ─► text/plain + header X-AI-Provider: gemini
-   │    │             └─ gagal  ─► fallback lokal + X-AI-Provider: fallback
+   │    │             └─ gagal sebelum teks pertama ─► 503, pengguna bisa kirim ulang
    │    └─ tidak ─► fallback lokal + X-AI-Provider: fallback
    └─► Response body berupa teks biasa
 ```
@@ -249,7 +249,7 @@ Fallback chat adalah **router kata kunci** yang menangani topik: takut penyakit 
 Catatan implementasi:
 
 - Markdown dinormalisasi menjadi teks biasa (`toPlainText`) sebelum dikirim ke model dan pada output fallback.
-- UI `InteractiveAiChat` membaca `response.body` sebagai stream pembacaan (chunk), walaupun server mengirim teks utuh. Efeknya teks muncul bertahap sesuai chunk jaringan, bukan token AI.
+- Chat menunggu teks pertama hingga 7 detik dan membatasi keseluruhan permintaan model hingga 22 detik. Jika balasan terputus, UI menyimpan pertanyaan untuk dicoba lagi.
 
 ### 6.4 `POST /api/chat/letter`
 
@@ -279,11 +279,9 @@ Menghasilkan `DoctorLetterData`:
 
 File: `src/app/api/diary/route.ts`
 
-- **Belum terhubung ke Supabase.**
-- Memakai array in-memory `localDiaryStore` yang diawali satu entri contoh.
-- Data **hilang saat server restart** dan tidak terisolasi per pengguna.
-- `GET` mengembalikan seluruh isi store; `POST` menambahkan entri baru di depan array.
-- Field: `note`, `severity` (1–5), `symptoms`, `created_at`.
+- Terhubung ke `diary_entries` dengan sesi pengguna terverifikasi dan RLS.
+- `GET` membaca catatan pemilik; `POST` memvalidasi catatan (maksimal 1000 karakter) dan keparahan (1–5).
+- UI menggunakan client Supabase dan RLS yang sama, dengan UUID untuk penyimpanan ulang yang idempoten.
 
 ---
 
@@ -322,26 +320,26 @@ getUrgencyMeta(level) // fallback ke pantau_di_rumah
 | File | Isi |
 |---|---|
 | `client.ts` | `getGeminiClient()`; timeout 25 detik, retry SDK dimatikan (`attempts: 1`) |
-| `config.ts` | `GEMINI_MODEL` default `gemini-3.5-flash`; `GEMINI_FAST_THINKING = { thinkingBudget: 0 }`; `MAX_CHAT_HISTORY = 12` |
+| `config.ts` | Model default `gemini-3.1-flash-lite`, penalaran rendah, maksimal 12 pesan riwayat |
 | `models.ts` | Rantai fallback model + `isRetryableModelError` + `withModelFallback` |
 | `prompts.ts` | `MEDIVUE_CHAT_SYSTEM_PROMPT`, `buildChatSystemInstruction`, `MEDIVUE_SYSTEM_PROMPT`, `buildTriagePrompt` |
 | `schemas.ts` | `TRIAGE_JSON_SCHEMA` untuk structured output |
 
-Rantai model (default): `gemini-3.5-flash` → `gemini-3.8-flash` → `gemini-3.7-flash` → `gemini-3.1-flash-lite`.
+Model default memakai `gemini-3.6-flash` sebagai cadangan untuk kegagalan sementara. Kedua percobaan berbagi batas waktu permintaan.
 
 Error yang dianggap layak retry: `UNAVAILABLE`, `high demand`, `overloaded`, timeout, network error, `429/500/502/503/504`, `NOT_FOUND`, `RESOURCE_EXHAUSTED`. Error konfigurasi langsung dilempar.
 
 ### `storage.ts`
 
-- Sesi: `medivue_sessions_<userId|guest>`.
-- Surat: `medivue_doctor_letters`.
-- Migrasi otomatis dari prefix lama `tenangcek_sessions_*` dan `tenangcek_doctor_letters`.
+- Sesi tertunda: `medivue_sessions_<userId>`. Riwayat bertanda pemilik diimpor ke Supabase secara idempoten.
+- Draft dan sesi aktif memiliki suffix ID pengguna. Surat lokal lama tanpa pemilik tetap disimpan di perangkat.
 - Semua operasi dibungkus `try/catch` agar kegagalan penyimpanan tidak memutus alur.
 
 ### `supabase/`
 
 - `client.ts`: browser client dengan `NEXT_PUBLIC_SUPABASE_URL` + anon key.
-- `server.ts`: `getSupabaseServerClient()` memakai service role key (fallback anon). **Belum dipakai.**
+- `server.ts`: memverifikasi bearer token melalui Supabase Auth. Client request mempertahankan RLS.
+- `records.ts`: penyimpanan dan pembacaan riwayat, surat serta diary per akun.
 
 ### `utils/formatters.ts`
 
@@ -420,7 +418,7 @@ AuthProvider (root layout)
              (jika email confirmation aktif, profil belum dibuat)
 ```
 
-Alur OAuth Google dan tautan reset sama-sama memakai flow default `implicit` dari `supabase-js`: kembali ke aplikasi dengan token di URL, lalu `detectSessionInUrl` menyimpan sesi. Tidak ada route callback tambahan.
+Alur OAuth Google dan tautan reset memakai PKCE. Kode otorisasi ditukar oleh SDK di browser yang memulai flow, dan redirect tujuan dibatasi pada daftar halaman aplikasi.
 
 `AuthGuard` (dipakai `/dashboard` dan `/diary`):
 
@@ -454,11 +452,11 @@ Wajib disiapkan di dashboard sebelum tombol berfungsi:
 | AI tidak boleh menurunkan urgensi | `safetyLayer.ts` (ranking + override) |
 | Larangan dosis/resep | Prompt + sanitasi regex |
 | Disclaimer permanen | `confidenceNotes` ditimpa safety layer; banner & footer |
-| Data sensitif | Riwayat di perangkat (localStorage); Supabase RLS untuk tabel yang ada |
-| Proteksi halaman | `AuthGuard` mewajibkan login untuk `/dashboard` dan `/diary`; check-in tetap guest-first |
+| Data sensitif | Supabase RLS per pemilik; cache kesehatan lokal dibatasi ID pengguna |
+| Proteksi halaman | `AuthGuard` mewajibkan login untuk dashboard, check-in, diary dan profil |
 | Reset kata sandi | Tautan sekali pakai via Supabase; pesan netral (anti-enumerasi email); sesi lain dicabut setelah perubahan |
 | Kebijakan kata sandi | Minimal 8 karakter untuk daftar & reset (login akun lama tetap menerima kata sandi lama) |
-| Redirect aman | `?redirect=` hanya menerima path internal (`/...`, bukan `//...`) |
+| Redirect aman | Allowlist tujuan dashboard, check-in, diary dan profil; PKCE untuk OAuth |
 | API key | Hanya server (`GEMINI_API_KEY`) |
 
 ---
@@ -469,11 +467,11 @@ Wajib disiapkan di dashboard sebelum tombol berfungsi:
 
 | Data | Lokasi | Kunci / mekanisme |
 |---|---|---|
-| Sesi triase | Browser `localStorage` | `medivue_sessions_<userId|guest>` |
-| Surat dokter | Browser `localStorage` | `medivue_doctor_letters` |
-| Diary | Memori proses server | `localDiaryStore` di route handler |
-| Autentikasi | Supabase Auth | Session cookie/token dikelola `supabase-js` |
-| Profil | Tabel `profiles` | Hanya dibaca; insert saat sign-up jika session tersedia |
+| Sesi triase | Supabase `symptom_sessions` | UUID per sesi, RLS, antrean sinkronisasi lokal |
+| Surat dokter | Supabase | Tabel `doctor_letters` setelah migrasi; kolom JSON sesi pada skema sebelumnya |
+| Diary | Supabase `diary_entries` | UUID per catatan, RLS |
+| Autentikasi | Supabase Auth | Session token dikelola `supabase-js`, PKCE |
+| Profil | Tabel `profiles` | Upsert oleh pemilik profil |
 
 ### 10.2 Skema Supabase (tersedia, belum dipakai penuh)
 
@@ -518,21 +516,20 @@ RLS aktif di keempat tabel; policy `FOR ALL` dengan `auth.uid() = id/user_id`. A
 - **Tailwind utility langsung di JSX**; tidak ada file token terpusat selain beberapa CSS variable di `globals.css`.
 - **Metadata level urgensi** dipusatkan di `lib/urgency.ts`, bukan diduplikasi di tiap komponen.
 - **Error handling defensif**: `try/catch` pada localStorage, Gemini, dan parsing JSON.
-- **AI selalu opsional**: setiap jalur AI memiliki fallback lokal.
+- **AI opsional**. Saat kunci belum dikonfigurasi, tersedia mode lokal.
 
 ---
 
 ## 13. Known gaps / technical debt
 
-1. **`AuthGuard` adalah no-op** — semua halaman yang dibungkusnya dapat diakses tanpa login (memang disengaja untuk mode tamu, tetapi tidak ada proteksi untuk data akun).
-2. **Diary belum memakai Supabase** — data in-memory, global untuk semua pengguna, hilang saat restart.
-3. **Sesi dan surat belum disinkronkan ke Supabase** — hanya localStorage, tidak mengikuti akun di perangkat lain.
+1. **Aktivasi provider OAuth** — membutuhkan Client ID dan Client Secret Google serta redirect URL yang diizinkan pada proyek Supabase.
+2. **Migrasi tabel surat** — jalankan file migrasi SQL untuk mengisi tabel surat khusus; penyimpanan di kolom JSON sesi sudah didukung.
+3. **Surat lokal tanpa ID pemilik** — perlu verifikasi pemilik sebelum diimpor.
 4. **`TriageResultCard` tidak terpakai** — hasil triase dirender di `InteractiveAiChat`, bukan komponen ini.
 5. **`GET /api/chat` tidak dipakai UI** — definisi langkah ganda antara route dan `StepChat`.
 6. **Dua palet untuk level `terjadwal`** — `URGENCY_META` memakai `sky`, sedangkan `TriageResultCard` dan `DoctorLetterModal` memakai `blue`.
-7. **Chat bukan streaming token asli** — server mengirim teks utuh; UI membaca chunk jaringan.
-8. **Tooling Vite masih ada di devDependencies** meski proyek berjalan di Next.js.
-9. **Tidak ada rate limiting / auth pada route AI** — endpoint dapat dipanggil langsung.
-10. **Tidak ada test suite** dan belum ada validasi runtime (mis. Zod) untuk payload API.
+7. **Tooling Vite masih ada di devDependencies** meski proyek berjalan di Next.js.
+8. **Batas akses AI** — bearer token diperiksa; batas 30 permintaan/menit per akun berlaku per proses server. Penerapan multi-instance membutuhkan pembatas terdistribusi.
+9. **Tidak ada test suite** dan belum ada validasi runtime (mis. Zod) untuk payload API.
 11. **Profil sign-up bergantung pada session** — jika email confirmation aktif, baris `profiles` tidak dibuat sampai ada alur lanjutan.
 12. **`types/supabase.ts` tidak dipakai** untuk membuat typed client; query memakai tipe manual/`as`.

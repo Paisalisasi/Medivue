@@ -9,15 +9,16 @@ export interface AuthContextType {
   session: Session | null;
   profile: UserProfile | null;
   isLoading: boolean;
-  signIn: (email: string, pass: string) => Promise<{ error: Error | null }>;
-  signUp: (email: string, pass: string) => Promise<{ 
-    error: Error | null; 
+  signIn: (email: string, pass: string) => Promise<{ error: Error | null; retryAfterSeconds?: number }>;
+  signUp: (email: string, pass: string, redirectPath?: string) => Promise<{
+    error: Error | null;
     session?: Session | null;
     user?: User | null;
   }>;
   signInWithGoogle: (redirectPath?: string) => Promise<{ error: Error | null }>;
   resetPassword: (email: string) => Promise<{ error: Error | null }>;
   updatePassword: (password: string) => Promise<{ error: Error | null }>;
+  updateDisplayName: (displayName: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -32,6 +33,7 @@ export const AuthContext = createContext<AuthContextType>({
   signInWithGoogle: async () => ({ error: null }),
   resetPassword: async () => ({ error: null }),
   updatePassword: async () => ({ error: null }),
+  updateDisplayName: async () => ({ error: null }),
   signOut: async () => {},
   refreshProfile: async () => {},
 });

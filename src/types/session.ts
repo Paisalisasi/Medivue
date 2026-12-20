@@ -1,4 +1,4 @@
-import type { UrgencyLevel } from './triage';
+import type { UrgencyLevel, SymptomPayload, TriageResult } from './triage';
 
 export interface SessionHistoryItem {
   id: string;
@@ -11,4 +11,6 @@ export interface SessionHistoryItem {
     summary: string;
     threeQuestionsForDoctor: string[];
   };
+  formData?: SymptomPayload;
+  result?: TriageResult;
 }

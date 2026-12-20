@@ -1,216 +1,77 @@
 import { NextResponse } from 'next/server';
 import { getGeminiClient } from '@/lib/gemini/client';
-import { GEMINI_FAST_THINKING } from '@/lib/gemini/config';
-import { withModelFallback } from '@/lib/gemini/models';
-import type { DoctorLetterData } from '@/types/letter';
+import { GEMINI_FAST_THINKING, GEMINI_MODEL } from '@/lib/gemini/config';
+import { createDoctorLetter, type LetterRequestBody } from '@/lib/doctorLetter';
+import { checkAiAccess } from '@/lib/supabase/aiAccess';
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
+const LETTER_AI_TIMEOUT_MS = 6_500;
+
+function textList(value: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) return fallback;
+  const entries = value.filter((item) => item.trim());
+  return entries.length ? entries : fallback;
 }
-
-interface LetterRequestBody {
-  messages: ChatMessage[];
-  triageContext?: {
-    mainSymptom?: string;
-    duration?: string;
-    severity?: string;
-    accompanyingSymptoms?: string[];
-    urgencyLevel?: string;
-    reasoning?: string;
-    nextSteps?: string[];
-    doctorSummary?: {
-      summary: string;
-      threeQuestionsForDoctor: string[];
-    };
-  };
-}
-
-const URGENCY_LABELS: Record<string, string> = {
-  darurat: 'Darurat Medis (Emergency)',
-  segera: 'Pemeriksaan Segera 24 Jam (Urgent)',
-  terjadwal: 'Pemeriksaan Terjadwal (Semi-Urgent)',
-  pantau_di_rumah: 'Pemantauan Mandiri di Rumah (Non-Urgent)',
-};
 
 export async function POST(request: Request) {
   try {
+    const denied = await checkAiAccess(request);
+    if (denied) return denied;
     const body: LetterRequestBody = await request.json();
-    const { messages, triageContext } = body;
+    if (!Array.isArray(body.messages) || !body.triageContext?.mainSymptom ||
+      body.messages.some(message => !message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string')) {
+      return NextResponse.json({ error: 'Data keluhan belum lengkap' }, { status: 400 });
+    }
 
-    const mainSymptom = triageContext?.mainSymptom || 'Keluhan Umum';
-    const duration = triageContext?.duration || 'Beberapa saat';
-    const severity = triageContext?.severity || 'sedang';
-    const urgency = triageContext?.urgencyLevel || 'pantau_di_rumah';
-    const urgencyLabel = URGENCY_LABELS[urgency] || 'Pemantauan Mandiri di Rumah';
-    const accompanying = triageContext?.accompanyingSymptoms || [];
-
-    const now = new Date();
-    const documentId = `MV-${now.getFullYear()}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getDate().toString().padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const generatedAt = now.toLocaleString('id-ID', {
-      dateStyle: 'full',
-      timeStyle: 'short',
-    });
-
+    const letter = createDoctorLetter(body);
+    const hasPatientMessages = body.messages.some((message) => message.role === 'user' && message.content.trim());
     const apiKey = process.env.GEMINI_API_KEY;
     const isApiKeyConfigured = apiKey && apiKey !== 'your_gemini_api_key_here' && apiKey.length > 10;
 
-    let parsedResult: Partial<DoctorLetterData> | null = null;
-
-    if (isApiKeyConfigured) {
+    if (isApiKeyConfigured && hasPatientMessages) {
+      const controller = new AbortController();
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const client = getGeminiClient();
-        const chatTranscript = (messages || [])
-          .map((m) => `${m.role === 'user' ? 'Pasien' : 'Asisten'}: ${m.content}`)
-          .join('\n');
-
-        const prompt = `
-Anda adalah dokter konsultan asisten triase klinis. Buatkan isi "LEMBAR CATATAN KELUHAN PASIEN & PENGANTAR KONSULTASI MEDIS" yang sangat profesional, runtut, dan terstruktur untuk diserahkan dan dibaca oleh dokter pemeriksa di fasilitas pelayanan kesehatan (Puskesmas/Klinik/RS).
-
-DATA TRIASE AWAL:
-- Keluhan Utama: "${mainSymptom}"
-- Durasi Gejala: "${duration}"
-- Tingkat Keparahan Menurut Pasien: "${severity}"
-- Gejala Tambahan: "${accompanying.join(', ') || 'Tidak ada'}"
-- Klasifikasi Urgensi Awal: "${urgencyLabel}"
-
-TRANSKRIP DISKUSI PASIEN:
-${chatTranscript}
-
-TUGAS ANDA:
-Rangkum seluruh keluhan, riwayat onset, faktor pencetus/pereda, serta kekhawatiran spesifik pasien ke dalam format JSON murni:
-{
-  "clinicalSummary": "Narasi medis runtut 2-3 paragraf kronologis mengenai keluhan pasien, onset, pola sensasi yang dirasakan, dan dinamika gejala",
-  "chatInsights": ["3-5 poin penting atau detail khusus yang diungkapkan pasien saat berdiskusi (misal: rasa nyeri tertentu, pantangan makanan, rasa cemas, dll.)"],
-  "dangerSignsToWatch": ["2-3 tanda bahaya fisik (red flags) yang relevan untuk diobservasi lebih lanjut oleh dokter"],
-  "homeCareTried": ["2-3 tindakan pertolongan pertama, hidrasi, istirahat, atau konsumsi obat bebas yang telah dilakukan pasien di rumah"],
-  "suggestedQuestionsForDoctor": ["3-4 pertanyaan klinis cerdas dan terarah yang dianjurkan diajukan pasien ke dokter saat tatap muka"],
-  "doctorNoteClosing": "Catatan singkat profesional dari Medivue untuk dokter pemeriksa"
-}
-Output HARUS JSON murni tanpa markdown pembungkus.
-`;
-
-        const response = await withModelFallback((model) =>
+        const transcript = body.messages.slice(-16).map((message) => `${message.role === 'user' ? 'Pasien' : 'Asisten'}: ${message.content.slice(0, 1600)}`).join('\n');
+        const prompt = `DATA TRIASE:\n${JSON.stringify(letter.patientOverview)}\nRingkasan awal: ${letter.clinicalSummary}\n\nPERCAKAPAN:\n${transcript}\n\nSusun ringkasan singkat dalam JSON dengan field clinicalSummary (string), chatInsights (array string), homeCareTried (array string), dan suggestedQuestionsForDoctor (array string). Hanya gunakan informasi yang benar-benar dinyatakan pasien. Jangan menyimpulkan bahwa saran asisten telah dilakukan. Jika belum ada tindakan mandiri yang dilaporkan, tuliskan bahwa tindakan tersebut perlu dikonfirmasi kepada pasien. Jangan menambahkan diagnosis atau mengubah klasifikasi urgensi.`;
+        const response = await Promise.race([
           client.models.generateContent({
-            model,
+            model: GEMINI_MODEL,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             config: {
-              systemInstruction:
-                'Anda adalah asisten triase klinis yang menyusun ringkasan anamnesis awal untuk dokter. Gunakan bahasa Indonesia profesional, singkat, dan faktual. Jangan menambahkan diagnosis pasti. Semua nilai teks harus berupa teks biasa tanpa markdown.',
+              systemInstruction: 'Susun ringkasan konsultasi awal dalam bahasa Indonesia yang profesional, singkat, dan faktual.',
               responseMimeType: 'application/json',
               temperature: 0.2,
-              maxOutputTokens: 1600,
+              maxOutputTokens: 800,
               thinkingConfig: GEMINI_FAST_THINKING,
+              abortSignal: controller.signal,
             },
-          })
-        );
+          }),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              controller.abort();
+              reject(new Error('Batas waktu penyusunan surat tercapai'));
+            }, LETTER_AI_TIMEOUT_MS);
+          }),
+        ]);
 
-        const raw = response.text || '{}';
-        parsedResult = JSON.parse(raw);
-      } catch (err) {
-        console.warn('Gagal generate surat via Gemini live, beralih ke engine lokal:', err);
+        const parsed = JSON.parse(response.text || '{}');
+        if (typeof parsed.clinicalSummary === 'string' && parsed.clinicalSummary.trim()) {
+          letter.clinicalSummary = parsed.clinicalSummary;
+        }
+        letter.chatInsights = textList(parsed.chatInsights, letter.chatInsights);
+        letter.homeCareTried = textList(parsed.homeCareTried, letter.homeCareTried);
+        letter.suggestedQuestionsForDoctor = textList(parsed.suggestedQuestionsForDoctor, letter.suggestedQuestionsForDoctor);
+      } catch (error) {
+        console.warn('Ringkasan tambahan AI belum tersedia; menggunakan ringkasan triase.', error instanceof Error ? error.name : 'ProviderError');
+      } finally {
+        clearTimeout(timeout);
       }
     }
 
-    // Fallback jika API Key belum dipasang atau parsing gagal
-    if (!parsedResult || !parsedResult.clinicalSummary) {
-      parsedResult = generateFallbackDoctorLetter(mainSymptom, duration, severity, urgencyLabel, accompanying, messages);
-    }
-
-    const fullLetter: DoctorLetterData = {
-      documentId,
-      generatedAt,
-      patientOverview: {
-        mainSymptom,
-        duration,
-        severity,
-        accompanyingSymptoms: accompanying,
-        urgencyLevel: urgency,
-        urgencyLabel,
-      },
-      clinicalSummary: parsedResult.clinicalSummary || `Pasien datang dengan keluhan ${mainSymptom} yang dirasakan sejak ${duration} dengan tingkat keparahan ${severity}.`,
-      chatInsights: parsedResult.chatInsights || [
-        `Pasien mengonfirmasi keluhan utama berupa ${mainSymptom}`,
-        `Durasi keluhan telah berlangsung selama ${duration}`,
-        `Tingkat kecemasan pasien terpantau membutuhkan edukasi dan penjelasan medis terarah`,
-      ],
-      dangerSignsToWatch: parsedResult.dangerSignsToWatch || [
-        'Peningkatan intensitas keluhan secara mendadak atau bertahap dalam 24 jam',
-        'Muncul tanda sistemik seperti demam tinggi berkelanjutan atau lemas berlebih',
-        'Gejala tidak responsif terhadap istirahat dan hidrasi adekuat',
-      ],
-      homeCareTried: parsedResult.homeCareTried || [
-        'Hidrasi cairan air putih hangat berkala',
-        'Istirahat fisik dan pembatasan aktivitas berat',
-        'Pemantauan harian gejala melalui Medivue Symptom Diary',
-      ],
-      suggestedQuestionsForDoctor: parsedResult.suggestedQuestionsForDoctor || [
-        'Apakah gejala ini mengindikasikan kondisi yang membutuhkan tes diagnostik penunjang?',
-        'Berapa lama batas waktu wajar gejala ini sembuh dengan perawatan standar?',
-        'Adakah pantangan makanan atau aktivitas spesifik yang wajib dihindari selama masa pemulihan?',
-      ],
-      doctorNoteClosing: parsedResult.doctorNoteClosing || 'Lembar pengantar ini dibuat otomatis oleh sistem Medivue AI Companion sebagai sarana anamnesis awal mandiri pasien.',
-    };
-
-    return NextResponse.json({
-      success: true,
-      letter: fullLetter,
-    });
+    return NextResponse.json({ success: true, letter });
   } catch (error) {
-    console.error('API /api/chat/letter error:', error);
-    return NextResponse.json(
-      { error: 'Gagal membuat surat pengantar dokter' },
-      { status: 500 }
-    );
+    console.error('API /api/chat/letter error:', error instanceof Error ? error.name : 'RequestError');
+    return NextResponse.json({ error: 'Gagal membuat surat pengantar dokter' }, { status: 500 });
   }
-}
-
-function generateFallbackDoctorLetter(
-  mainSymptom: string,
-  duration: string,
-  severity: string,
-  urgencyLabel: string,
-  accompanying: string[],
-  messages?: ChatMessage[]
-): Partial<DoctorLetterData> {
-  const userMessages = (messages || [])
-    .filter((m) => m.role === 'user')
-    .map((m) => m.content);
-
-  const insights = [
-    `Keluhan utama: Pasien merasakan ${mainSymptom} yang berlangsung sekitar ${duration}.`,
-    `Tingkat keparahan yang dilaporkan: ${severity}.`,
-    accompanying.length ? `Gejala penyerta yang tercatat: ${accompanying.join(', ')}.` : 'Tidak ada keluhan penyerta khusus yang dilaporkan pada triase awal.',
-  ];
-
-  if (userMessages.length > 0) {
-    insights.push(`Pertanyaan pasien selama konsultasi: "${userMessages.slice(-2).join('; ')}"`);
-  }
-
-  return {
-    clinicalSummary: `Pasien melakukan konsultasi mandiri berbasis triase dengan keluhan utama berupa ${mainSymptom}. Gejala dilaporkan telah berlangsung selama kurun waktu ${duration} dengan derajat gangguan aktivitas berkategori ${severity}. ${
-      accompanying.length > 0
-        ? `Terdapat keluhan penyerta berupa ${accompanying.join(', ')}.`
-        : 'Tidak dilaporkan adanya keluhan penyerta berat pada tahap skrining awal.'
-    } Pasien mencari arahan mengenai langkah penanganan terarah dan pemilahan tingkat urgensi medis. Evaluasi triase awal mengklasifikasikan kondisi ini dalam kategori "${urgencyLabel}".`,
-    chatInsights: insights,
-    dangerSignsToWatch: [
-      'Peningkatan rasa sakit/gejala secara drastis dalam 12 - 24 jam ke depan',
-      'Munculnya keluhan baru seperti sesak napas, pusing berputar, atau muntah terus-menerus',
-      'Penurunan kesadaran atau demam tinggi yang tidak reda dengan terapi suportif',
-    ],
-    homeCareTried: [
-      'Istirahat tirah baring dan pembatasan paparan layar / stres fisik',
-      'Pemberian asupan cairan dan hidrasi air putih hangat adekuat',
-      'Pencatatan perkembangan harian gejala mandiri',
-    ],
-    suggestedQuestionsForDoctor: [
-      `Apakah kondisi ${mainSymptom} ini memerlukan pemeriksaan laboratorium atau penunjang klinis khusus?`,
-      'Apa terapi medikamentosa yang paling tepat dan aman untuk kondisi saya saat ini?',
-      'Kapan batas waktu evaluasi jika gejala belum kunjung mereda sepenuhnya?',
-      'Tanda-tanda apa yang mengharuskan saya segera datang kembali ke fasilitas gawat darurat?',
-    ],
-    doctorNoteClosing:
-      'Dokumen ini disusun sebagai ringkasan komunikasi keluhan awal pasien dari Medivue AI Health Companion untuk mendukung efisiensi anamnesis dokter pemeriksa.',
-  };
 }
