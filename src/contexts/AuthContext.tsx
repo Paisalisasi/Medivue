@@ -3,11 +3,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase/client';
-import { clearProfileCache, readProfileCache, saveProfileCache } from '@/lib/storage';
+import { clearCheckinProgress, pendingKeys, clearProfileCache, readProfileCache, saveProfileCache } from '@/lib/storage';
 import { sanitizeRedirectPath } from '@/lib/auth/security';
 import { clearMemoryAccessToken, setMemoryAccessToken } from '@/lib/auth/tokenStore';
 import { UserProfile } from '@/types/user';
 import { AuthContext } from './AuthContextInstance';
+import { markActivity, forgetActivity, readActivity, watchActivity } from '@/lib/auth/browserSession';
+import { IDLE_MS } from '@/lib/auth/idle';
 import { useFeedback } from './FeedbackContext';
 
 const OAUTH_FLASH_COOKIE = 'mv_oauth_flash';
@@ -45,6 +47,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [expired, setExpired] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   const fetchProfile = useCallback(async (userId: string) => {
@@ -95,11 +98,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           expiresAt?: number | null;
         };
 
+        if (cancelled) return;
+        const activity = readActivity();
+        const oauth = consumeOAuthFlashCookie();
+        if (!oauth && window.location.pathname !== '/auth/reset' && activity && Date.now()-activity.at >= IDLE_MS && (!payload.user || payload.user.id === activity.owner)) {
+          setExpired(true);
+          forgetActivity();
+          clearMemoryAccessToken();
+          if (payload.user) await fetch('/api/auth/logout',{method:'POST'}).catch(()=>null);
+          if (window.location.pathname === '/') window.location.replace('/auth?redirect=/dashboard&expired=1');
+          return;
+        }
         if (payload.user && payload.accessToken) {
-          setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+          if (oauth || window.location.pathname === '/auth/reset' || activity?.owner !== payload.user.id) markActivity(payload.user.id);
+          setMemoryAccessToken(payload.accessToken, payload.expiresAt, payload.user.id);
           setUser(payload.user);
           setSession(buildClientSession(payload.user, payload.accessToken, payload.expiresAt));
-          if (consumeOAuthFlashCookie()) {
+          if (oauth) {
             notify('Login berhasil.', window.location.pathname);
           }
         } else {
@@ -126,6 +141,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [notify]);
 
   const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    return watchActivity(userId, expired => {
+      clearMemoryAccessToken();
+      clearProfileCache(userId);
+      setUser(null);
+      setSession(null);
+      setProfile(null);
+      setExpired(expired);
+      if (expired) {
+        forgetActivity();
+        void fetch('/api/auth/logout', {method:'POST',keepalive:true}).catch(()=>null);
+      }
+    });
+  }, [userId]);
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
@@ -179,7 +209,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+      setExpired(false);
+      markActivity(payload.user.id);
+      setMemoryAccessToken(payload.accessToken, payload.expiresAt, payload.user.id);
       setUser(payload.user);
       setSession(buildClientSession(payload.user, payload.accessToken, payload.expiresAt));
       return { error: null };
@@ -217,7 +249,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const nextUser = payload?.user ?? null;
       if (payload?.hasSession && nextUser && payload.accessToken) {
         const nextSession = buildClientSession(nextUser, payload.accessToken, payload.expiresAt);
-        setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+        setExpired(false);
+        setMemoryAccessToken(payload.accessToken, payload.expiresAt, nextUser.id);
+        markActivity(nextUser.id);
         setUser(nextUser);
         setSession(nextSession);
         return { error: null, session: nextSession, user: nextUser };
@@ -314,8 +348,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signOut = async () => {
+  const signOut = async (allowDiscard = false) => {
     const activeUserId = user?.id;
+    const keys = activeUserId ? pendingKeys(activeUserId) : [];
+    if (keys.length && !allowDiscard && !window.confirm('Ada draf atau data lokal yang mungkin belum tersinkron. Keluar akan menghapus salinan lokal akun ini. Pilih Batal untuk menyimpannya dulu. Tetap keluar?')) return;
     const res = await fetch('/api/auth/logout', {
       method: 'POST',
       credentials: 'same-origin',
@@ -327,8 +363,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     clearMemoryAccessToken();
+    forgetActivity();
     if (activeUserId) {
       clearProfileCache(activeUserId);
+      clearCheckinProgress(activeUserId);
+      for (const key of keys) window.localStorage.removeItem(key);
     }
     setUser(null);
     setSession(null);
@@ -348,6 +387,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         session,
         profile: profile?.id === user?.id ? profile : null,
         isLoading,
+        expired,
         signIn,
         signUp,
         signInWithGoogle,

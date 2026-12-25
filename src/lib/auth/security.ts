@@ -1,4 +1,4 @@
-export const ALLOWED_REDIRECT_PATHS = ['/dashboard', '/checkin', '/diary', '/profile'] as const;
+export const ALLOWED_REDIRECT_PATHS = ['/dashboard', '/checkin', '/diary', '/history', '/letters', '/profile'] as const;
 export type AllowedRedirectPath = (typeof ALLOWED_REDIRECT_PATHS)[number];
 
 export const AUTH_CALLBACK_PATH = '/auth/callback';
@@ -161,9 +161,8 @@ export function hasSuspiciousInjectionPattern(value: string): boolean {
     /(--\s|;--|\/\*|\*\/)/,
     /(\$where|\$ne|\$gt|\$lt|\$regex|\$nin|\$exists)\s*[:{]/i,
     /[;&|`]\s*(?:cat|ls|dir|whoami|curl|wget|powershell|cmd\.exe|bash|sh)\b/i,
-    /\x00/,
   ];
-  return patterns.some((re) => re.test(value));
+  return value.includes('\0') || patterns.some((re) => re.test(value));
 }
 
 /**

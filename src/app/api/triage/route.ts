@@ -4,18 +4,20 @@ import { checkRedFlags } from '@/lib/rules/redFlags';
 import { validateAndEnforceSafety } from '@/lib/rules/safetyLayer';
 import { getGeminiClient } from '@/lib/gemini/client';
 import { GEMINI_FAST_THINKING } from '@/lib/gemini/config';
-import { withModelFallback } from '@/lib/gemini/models';
+import { parseModelJson, IncompleteModelResponse, withModelFallback } from '@/lib/gemini/models';
 import { MEDIVUE_SYSTEM_PROMPT, buildTriagePrompt } from '@/lib/gemini/prompts';
 import { TRIAGE_JSON_SCHEMA } from '@/lib/gemini/schemas';
+import { hasInstructions, INVALID_INTAKE, validIntake, unsafeOutput } from '@/lib/gemini/guard';
+import { intakeSummary } from '@/lib/doctorLetter';
 import { checkAiAccess } from '@/lib/supabase/aiAccess';
 
 export async function POST(request: Request) {
   try {
     const denied = await checkAiAccess(request);
     if (denied) return denied;
-    const payload: SymptomPayload = await request.json();
+    const payload: SymptomPayload = await request.json().catch(() => null);
 
-    if (typeof payload?.mainSymptom !== 'string' || !payload.mainSymptom.trim() || payload.mainSymptom.length > 4000) {
+    if (!validIntake(payload) || typeof payload?.mainSymptom !== 'string' || !payload.mainSymptom.trim() || payload.mainSymptom.length > 4000) {
       return NextResponse.json(
         { error: 'Gejala utama tidak boleh kosong' },
         { status: 400 }
@@ -29,7 +31,7 @@ export async function POST(request: Request) {
       const emergencyResponse: TriageResult = {
         urgencyLevel: 'darurat',
         isRedFlagTriggered: true,
-        reasoning: `Gejala yang Anda laporkan cocok dengan tanda bahaya: ${ruleCheck.matchedRule.description}`,
+        reasoning: 'Ada kemungkinan tanda bahaya. Cari pertolongan darurat sekarang.',
         commonCauses: ['Kondisi darurat yang membutuhkan penanganan medis segera'],
         dangerSignsToWatch: [
           'Sesak napas semakin berat',
@@ -42,7 +44,7 @@ export async function POST(request: Request) {
           'Bawa identitas diri (KTP/BPJS) jika memungkinkan.',
         ],
         doctorSummary: {
-          summary: `Pasien mengalami gejala berpotensi darurat: ${payload.mainSymptom}. Memicu tanda bahaya ${ruleCheck.matchedRule.description}.`,
+          summary: intakeSummary(payload),
           threeQuestionsForDoctor: [
             'Apakah kondisi ini memerlukan observasi rawat inap segera?',
             'Pemeriksaan penunjang (EKG/Lab/Rontgen) apa yang perlu segera dilakukan?',
@@ -57,40 +59,54 @@ export async function POST(request: Request) {
         confidenceNotes: 'Terdeteksi otomatis via Rule-based Red Flag Engine.',
       };
 
-      return NextResponse.json({ success: true, data: emergencyResponse });
+      return NextResponse.json({ success: true, data: emergencyResponse }, { headers: { 'X-AI-Provider': 'rules' } });
     }
 
+    if (hasInstructions(payload)) return NextResponse.json({error:INVALID_INTAKE}, {status:422});
     // 2. GEMINI AI TRIAGE (Dengan fallback graceful bila API key belum diset)
     let aiTriageResult: TriageResult;
     const apiKey = process.env.GEMINI_API_KEY;
 
-    if (!apiKey || apiKey === 'your_gemini_api_key_here') {
-      // Fallback cerdas rule-based jika user belum memasukkan Gemini API Key
-      aiTriageResult = createFallbackTriageResult(payload);
+    const configured = apiKey && apiKey !== 'your_gemini_api_key_here';
+    if (!configured) {
+      return NextResponse.json(
+        { error: 'Analisis belum tersedia. Jawabanmu tetap tersimpan. Jika ada tanda bahaya, segera cari bantuan medis.' },
+        { status: 503 }
+      );
     } else {
       try {
         const client = getGeminiClient();
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
-        const response = await withModelFallback(signal, (model) =>
-          client.models.generateContent({
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(23_000)]);
+        const data = await withModelFallback(signal, async (model, attempt) => {
+          const response = await client.models.generateContent({
             model,
             contents: [
               { role: 'user', parts: [{ text: buildTriagePrompt(payload) }] },
             ],
             config: {
-              abortSignal: signal,
+              abortSignal: attempt,
               systemInstruction: MEDIVUE_SYSTEM_PROMPT,
               responseMimeType: 'application/json',
               responseSchema: TRIAGE_JSON_SCHEMA,
               temperature: 0.2, // Rendah untuk stabilitas & konsistensi medis
-              maxOutputTokens: 1200,
+              maxOutputTokens: 1800,
               thinkingConfig: GEMINI_FAST_THINKING,
             },
-          })
-        );
-
-        const rawText = response.text || '{}';
-        aiTriageResult = JSON.parse(rawText) as TriageResult;
+          });
+          const parsed = parseModelJson(response);
+          if (parsed?.isHealthComplaint === false) return null;
+          if (parsed?.isHealthComplaint !== true) throw new IncompleteModelResponse();
+          if (unsafeOutput(JSON.stringify(parsed))) throw new Error('Invalid triage output');
+          delete parsed.isHealthComplaint;
+          const list = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(s => typeof s === 'string' && s.trim());
+          if (!['darurat','segera','terjadwal','pantau_di_rumah'].includes(parsed?.urgencyLevel) ||
+            typeof parsed.reasoning !== 'string' || !parsed.reasoning.trim() || !list(parsed.nextSteps) ||
+            !list(parsed.dangerSignsToWatch) || !list(parsed.doctorSummary?.threeQuestionsForDoctor) ||
+            parsed.doctorSummary.threeQuestionsForDoctor.length !== 3) throw new IncompleteModelResponse();
+          return parsed as TriageResult;
+        }, 7300);
+        if (!data) return NextResponse.json({error:INVALID_INTAKE}, {status:422});
+        aiTriageResult = data;
       } catch (geminiError) {
         console.warn('Analisis AI belum tersedia', geminiError instanceof Error ? geminiError.name : 'ProviderError');
         return NextResponse.json(
@@ -103,9 +119,14 @@ export async function POST(request: Request) {
     // 3. SAFETY LAYER VALIDATION
     const finalResult = validateAndEnforceSafety(aiTriageResult, ruleCheck);
 
-    return NextResponse.json({
-      success: true,
-      data: finalResult,
+    finalResult.isRedFlagTriggered = finalResult.urgencyLevel === 'darurat';
+    if (finalResult.isRedFlagTriggered) {
+      finalResult.nextSteps = ['Segera ke IGD atau hubungi 119. Jangan menunggu balasan chat.'];
+      finalResult.calmSupport = {message:'Minta bantuan orang di sekitar.',suggestBreathingExercise:false};
+    }
+    finalResult.doctorSummary.summary = intakeSummary(payload);
+    return NextResponse.json({ success: true, data: finalResult }, {
+      headers: { 'X-AI-Provider': 'gemini' },
     });
   } catch (error) {
     console.error('API /api/triage error:', error instanceof Error ? error.name : 'RequestError');
@@ -114,58 +135,4 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
-}
-
-/**
- * Fallback triage cerdas ketika Gemini API key belum dikonfigurasi
- */
-function createFallbackTriageResult(payload: SymptomPayload): TriageResult {
-  const symptomLower = payload.mainSymptom.toLowerCase();
-  const isHighSeverity = payload.severity === 'berat';
-  const duration = (payload.duration || '').toLowerCase();
-  const isLongDuration = duration.includes('minggu') || duration.includes('bulan') || duration.includes('>3 hari');
-
-  let level: TriageResult['urgencyLevel'] = 'pantau_di_rumah';
-  let reason = 'Gejala yang Anda rasakan umumnya dapat membaik dengan istirahat yang cukup dan hidrasi teratur.';
-  let causes = ['Kelelahan fisik atau stres pikiran', 'Dehidrasi / kurang minum cairan', 'Pola tidur tidak teratur'];
-
-  if (isHighSeverity || isLongDuration) {
-    level = 'segera';
-    reason = 'Gejala terasa cukup mengganggu atau sudah berlangsung beberapa hari, sehingga dianjurkan diperiksa oleh dokter umum dalam 24 jam.';
-    causes = ['Reaksi infeksi umum ringan-sedang', 'Ketegangan otot atau radang lokal', 'Kelelahan berlebih'];
-  } else if (symptomLower.includes('demam') || symptomLower.includes('batuk') || symptomLower.includes('pusing')) {
-    level = 'terjadwal';
-    reason = 'Gejala umum yang lazim dialami dan biasanya memerlukan istirahat serta konsultasi bila tidak mereda dalam 2-3 hari.';
-    causes = ['Infeksi virus pernapasan ringan', 'Kurang istirahat', 'Perubahan cuaca'];
-  }
-
-  return {
-    urgencyLevel: level,
-    reasoning: reason,
-    commonCauses: causes,
-    dangerSignsToWatch: [
-      'Demam tinggi >39°C yang tidak turun dengan pereda demam',
-      'Gejala bertambah parah secara drastis dalam 12 jam',
-      'Muncul rasa lemas berlebih hingga sulit bangun',
-    ],
-    nextSteps: [
-      'Minum air putih hangat minimal 2 liter per hari.',
-      'Istirahatkan tubuh dari aktivitas layar dan tugas berat.',
-      'Catat perkembangan gejala di Symptom Diary untuk memantau perbaikan.',
-    ],
-    doctorSummary: {
-      summary: `Pasien mengeluhkan ${payload.mainSymptom} dengan durasi ${payload.duration || 'beberapa saat'}, keparahan ${payload.severity || 'sedang'}.`,
-      threeQuestionsForDoctor: [
-        'Berapa lama batas wajar gejala ini sebelum perlu pemeriksaan lanjutan?',
-        'Apakah ada aktivitas atau makanan tertentu yang perlu saya hindari?',
-        'Kapan tanda saya harus segera kembali kontrol?',
-      ],
-    },
-    calmSupport: {
-      message:
-        'Kekhawatiran Anda sangat wajar, tetapi sebagian besar gejala semacam ini bisa pulih dengan waktu dan istirahat. Tarik napas perlahan, Anda sudah melakukan langkah pencegahan yang tepat.',
-      suggestBreathingExercise: true,
-    },
-    confidenceNotes: 'Saran dihasilkan oleh Medivue Triage Engine.',
-  };
 }

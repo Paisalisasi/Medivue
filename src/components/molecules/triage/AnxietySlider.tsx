@@ -27,7 +27,7 @@ export default function AnxietySlider({ value, onChange, label, sublabel }: Prop
         <p className="mt-1 text-xs leading-5 text-slate-500">{sublabel}</p>
       )}
 
-      <div className="mt-2 grid grid-cols-5 gap-1.5 sm:gap-2">
+      <div className="grid gap-2 sm:mt-10 sm:grid-cols-5">
         {LEVELS.map((item) => {
           const isSelected = value === item.num;
           return (
@@ -37,27 +37,22 @@ export default function AnxietySlider({ value, onChange, label, sublabel }: Prop
               onClick={() => onChange(item.num)}
               aria-pressed={isSelected}
               aria-label={`Tingkat kecemasan ${item.num}: ${item.label}`}
-              className={`flex flex-col items-center justify-center rounded-xl border px-1 py-3 transition ${
+              className={`flex items-center gap-3 rounded-xl border px-4 py-3 transition sm:flex-col sm:justify-center sm:gap-2 sm:px-1 sm:py-6 ${
                 isSelected
-                  ? 'border-brand-500 bg-surface text-brand-700 shadow-sm'
-                  : 'border-slate-200 bg-slate-50/70 text-slate-600 hover:border-brand-200 hover:bg-surface/40'
+                  ? 'border-[#005a9c] bg-blue-50 text-brand-900 ring-1 ring-[#005a9c]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-brand-500'
               }`}
             >
-              <span className="text-2xl">{item.icon}</span>
-              <span className={`mt-1 text-sm font-bold ${isSelected ? 'text-brand-700' : item.color}`}>
+              <span className="text-2xl sm:text-3xl">{item.icon}</span>
+              <span className={`text-lg font-semibold sm:text-3xl ${isSelected ? 'text-brand-700' : item.color}`}>
                 {item.num}
               </span>
-              <span className="mt-0.5 hidden text-center text-[10px] leading-tight text-slate-500 sm:block">
+              <span className="text-center text-sm leading-tight font-medium">
                 {item.label}
               </span>
             </button>
           );
         })}
-      </div>
-
-      <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
-        <span>Tenang</span>
-        <span>Panik</span>
       </div>
     </div>
   );

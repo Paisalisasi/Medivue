@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { PageSkeleton } from '@/components/atoms/Skeleton';
 import { useAuth } from '@/hooks/useAuth';
+import AvatarProvider from '@/components/organisms/profile/AvatarProvider';
 
 interface Props {
   children: React.ReactNode;
@@ -33,5 +34,5 @@ export default function AuthGuard({ children }: Props) {
     return <PageSkeleton label="Memeriksa sesi" />;
   }
 
-  return <React.Fragment key={user.id}>{children}</React.Fragment>;
+  return <AvatarProvider key={user.id}>{children}</AvatarProvider>;
 }

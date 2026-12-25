@@ -122,19 +122,6 @@
   animation: calmBreathe 8s ease-in-out infinite;
 }
 
-/* Halaman profil penuh (refresh/direct visit): sembunyikan chrome global.
-   Modal profil yang di-intercept tidak memakai class ini, sehingga chrome
-   halaman sebelumnya tetap terlihat di balik overlay. */
-body:has(.profile-fullscreen) header[data-global-navbar],
-body:has(.profile-fullscreen) footer[data-global-footer],
-body:has(.profile-fullscreen) nav[data-global-bottomnav] {
-  display: none;
-}
-
-body:has(.profile-fullscreen) [data-shell-content] {
-  padding-bottom: 0;
-}
-
 @media print {
   body {
     background: #ffffff;

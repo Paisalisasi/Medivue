@@ -7,8 +7,11 @@ import { AlertCircle, ArrowLeft, CheckCircle2, Mail, ShieldCheck } from 'lucide-
 import { Skeleton } from '@/components/atoms/Skeleton';
 
 export default function ForgotPasswordPage() {
-  const { resetPassword } = useAuth();
-  const [email, setEmail] = useState('');
+  const { resetPassword, user } = useAuth();
+  const [input, setEmail] = useState<string | null>(null);
+  const email = input ?? user?.email ?? '';
+  const backHref = user ? '/profile?tab=security' : '/auth';
+  const backLabel = user ? 'Kembali ke keamanan akun' : 'Kembali ke halaman masuk';
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSent, setIsSent] = useState(false);
@@ -63,10 +66,10 @@ export default function ForgotPasswordPage() {
                 </span>
               </div>
               <Link
-                href="/auth"
+                href={backHref}
                 className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#1b365d] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-700"
               >
-                Kembali ke halaman masuk
+                {backLabel}
               </Link>
             </div>
           ) : (
@@ -121,9 +124,9 @@ export default function ForgotPasswordPage() {
               </p>
             </form>
           )}
-          <Link href="/auth" className="mt-9 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[#1b365d] hover:underline">
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Kembali ke masuk
-          </Link>
+          {!isSent && <Link href={backHref} className="mt-9 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[#1b365d] hover:underline">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> {backLabel}
+          </Link>}
         </div>
       </div>
     </div>

@@ -7,7 +7,16 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "setup:avatars": "node --env-file=.env tests/setup-avatars.mjs",
+    "test:avatars": "npm run build && node --env-file=.env tests/avatar-live.mjs",
+    "test:rls": "node --env-file=.env tests/rls-live.mjs",
+    "test:session": "npm run build && node --env-file=.env tests/session-live.mjs",
+    "test:medical": "npm run build && node --env-file=.env tests/gemini-live.mjs --medical",
+    "test:scenarios": "npm run build && node --env-file=.env tests/gemini-live.mjs --scenarios",
+    "test:gemini": "npm run build && node --env-file=.env tests/gemini-live.mjs",
+    "test:supabase": "npm run build && node --env-file=.env tests/e2e.mjs --live-supabase",
+    "test:e2e": "npm run build && node tests/e2e.mjs",
+    "lint": "eslint src"
   },
   "dependencies": {
     "@google/genai": "^2.31.0",
@@ -19,6 +28,7 @@
     "postcss": "^8.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sharp": "^0.35.5",
     "tailwindcss": "^4.3.3"
   },
   "devDependencies": {
@@ -31,6 +41,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.7",
     "globals": "^17.13.0",
+    "playwright-core": "^1.66.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.2",
     "vite": "^8.3.4"

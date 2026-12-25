@@ -12,6 +12,7 @@ import {
   rateLimitedResponse,
   readSessionCookies,
   setSessionCookies,
+  verifySameOrigin,
   type SupabaseAuthSession,
 } from '@/lib/auth/serverAuth';
 
@@ -134,4 +135,16 @@ export async function GET(request: Request) {
       { status: 503, headers: NO_STORE_HEADERS }
     );
   }
+}
+
+// Only foreground interaction renews the browser session. Background reads do not.
+export async function POST(request: Request) {
+  if (!verifySameOrigin(request)) return new NextResponse(null, {status:403, headers:NO_STORE_HEADERS});
+  const {accessToken,refreshToken} = await readSessionCookies();
+  if (!accessToken || !refreshToken || request.headers.get('authorization') !== 'Bearer ' + accessToken) {
+    return new NextResponse(null, {status:401, headers:NO_STORE_HEADERS});
+  }
+  const response = new NextResponse(null, {status:204, headers:NO_STORE_HEADERS});
+  setSessionCookies(response,request,{access_token:accessToken,refresh_token:refreshToken});
+  return response;
 }

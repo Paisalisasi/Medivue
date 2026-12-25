@@ -1,34 +1,31 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { usePathname } from 'next/navigation';
+import React from 'react';
+import { PageSkeleton } from '@/components/atoms/Skeleton';
+import { usePathname, useRouter } from 'next/navigation';
 import Navbar from '@/components/organisms/layout/Navbar';
 import Footer from '@/components/organisms/layout/Footer';
 import BottomNav from '@/components/organisms/layout/BottomNav';
 import FAB from '@/components/organisms/ui/FAB';
 import { useAuth } from '@/hooks/useAuth';
+import Sidebar from '@/components/organisms/layout/Sidebar';
+import AuthGuard from '@/components/organisms/auth/AuthGuard';
 
 /** Route prefixes yang tampil tanpa Navbar/Footer/BottomNav global */
-const FULLSCREEN_ROUTES: string[] = [];
+const FULLSCREEN_ROUTES = ['/dashboard', '/diary', '/history', '/letters', '/profile'];
 
 /** Route yang tetap memakai shell global, tetapi tanpa Footer */
-const NO_FOOTER_ROUTES = ['/dashboard', '/auth'];
+const NO_FOOTER_ROUTES = ['/auth'];
 
 export default function ShellLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user } = useAuth();
-  const [aiChatActive, setAiChatActive] = useState(false);
-
-  // Sembunyikan chrome global saat sesi tanya jawab AI di /checkin sedang aktif.
-  useEffect(() => {
-    const handleAiChat = (event: Event) => {
-      const active = (event as CustomEvent<{ active?: boolean }>).detail?.active === true;
-      setAiChatActive(active);
-    };
-
-    window.addEventListener('medivue:ai-chat', handleAiChat);
-    return () => window.removeEventListener('medivue:ai-chat', handleAiChat);
-  }, []);
+  const { user, isLoading } = useAuth();
+  const router = useRouter();
+  React.useEffect(() => {
+    if (pathname === '/' && user) router.replace('/dashboard');
+  }, [user, pathname, router]);
+  if (pathname === '/' && (isLoading || user)) return <PageSkeleton label="Memeriksa sesi" />;
+  if (pathname === '/checkin') return <main>{children}</main>;
 
   const isFullscreen = FULLSCREEN_ROUTES.some((route) => pathname?.startsWith(route));
   const hideFooter = NO_FOOTER_ROUTES.some((route) => pathname?.startsWith(route));
@@ -36,20 +33,25 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
 
   if (isFullscreen) {
     return (
-      <div className="min-h-screen w-full">
-        {children}
-        <FAB />
-      </div>
+      <AuthGuard>
+        <div className="min-h-dvh bg-[#eff5fc] text-[#1b365d] [--dashboard-nav:calc(4.5rem+env(safe-area-inset-bottom,0px))] pb-[var(--dashboard-nav)] lg:grid lg:grid-cols-[200px_minmax(0,1fr)] lg:[--dashboard-nav:0px] print:block print:bg-white print:pb-0">
+          <Sidebar />
+          <main className={pathname === '/profile'
+            ? 'min-w-0 bg-white lg:border-l lg:border-brand-100'
+            : 'mx-auto w-full min-w-0 max-w-[1350px] px-4 py-6 sm:px-8 sm:py-8 print:p-0'}>
+            {children}
+          </main>
+        </div>
+      </AuthGuard>
     );
   }
 
   // Bottom nav hanya untuk pengguna login dan tidak tampil di landing page.
-  // Saat tanya jawab AI aktif, nav + footer disembunyikan agar ruang chat penuh.
-  const showBottomNav = Boolean(user) && pathname !== '/' && !pathname.startsWith('/auth') && !aiChatActive;
+  const showBottomNav = Boolean(user) && pathname !== '/' && !isAuthPage;
 
   return (
     <>
-      {!aiChatActive && !isAuthPage && <Navbar />}
+      {!isAuthPage && <Navbar />}
       <div
         data-shell-content
         className={`flex flex-1 flex-col ${
@@ -57,7 +59,7 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
         }`}
       >
         <main className="flex-1">{children}</main>
-        {!hideFooter && !aiChatActive && <Footer />}
+        {!hideFooter && <Footer />}
       </div>
       {showBottomNav && <BottomNav />}
       {!isAuthPage && <FAB />}

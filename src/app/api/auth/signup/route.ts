@@ -141,7 +141,7 @@ export async function POST(request: Request) {
         await userClient.from('profiles').upsert(
           {
             id: user.id,
-            age_range: 'dewasa_muda',
+            age_range: null,
             tone_pref: 'santai',
             detail_pref: 'ringkas',
           },

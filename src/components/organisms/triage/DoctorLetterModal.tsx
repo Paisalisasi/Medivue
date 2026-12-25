@@ -22,20 +22,25 @@ import { saveDoctorLetter } from '@/lib/supabase/records';
 import { useAuth } from '@/hooks/useAuth';
 import { Skeleton } from '@/components/atoms/Skeleton';
 import { useFeedback } from '@/contexts/FeedbackContext';
+import DeleteLetterButton from './DeleteLetterButton';
 
 interface Props {
   letter: DoctorLetterData;
   onClose: () => void;
   onFinish?: () => void;
+  onDelete?: (letter: DoctorLetterData) => Promise<void>;
+  fromChat?: boolean;
+  basicLetter?: boolean;
   healthSession?: SessionHistoryItem;
 }
 
-export default function DoctorLetterModal({ letter, onClose, onFinish, healthSession }: Props) {
+export default function DoctorLetterModal({ letter, onClose, onFinish, onDelete, healthSession, fromChat, basicLetter }: Props) {
   const router = useRouter();
   const notify = useFeedback();
   const { user } = useAuth();
   const [saveError, setSaveError] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const getUrgencyBadge = (urgency: string) => {
@@ -65,7 +70,7 @@ A. DATA ANAMNESIS AWAL:
 - Keluhan Utama    : ${letter.patientOverview.mainSymptom}
 - Durasi Gejala    : ${letter.patientOverview.duration}
 - Tingkat Gangguan : ${letter.patientOverview.severity}
-- Gejala Penyerta  : ${letter.patientOverview.accompanyingSymptoms.join(', ') || 'Tidak ada keluhan penyerta'}
+- Gejala Penyerta  : ${letter.patientOverview.accompanyingSymptoms.join(', ') || 'Tidak dilaporkan'}
 
 B. IKHTISAR KLINIS UNTUK DOKTER:
 ${letter.clinicalSummary}
@@ -79,7 +84,7 @@ ${letter.homeCareTried.map((hc) => `- ${hc}`).join('\n')}
 E. TANDA BAHAYA (RED FLAGS) YANG PERLU DIOBSERVASI:
 ${letter.dangerSignsToWatch.map((ds) => `! ${ds}`).join('\n')}
 
-F. PERTANYAAN PASIEN UNTUK KONSULTASI:
+F. USULAN PERTANYAAN UNTUK KONSULTASI:
 ${letter.suggestedQuestionsForDoctor.map((q, i) => `${i + 1}. ${q}`).join('\n')}
 
 Catatan:
@@ -87,12 +92,13 @@ ${letter.doctorNoteClosing}
 =====================================================`;
 
   const handleCopy = async () => {
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(fullTextToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
-    } catch (e) {
-      console.error('Gagal menyalin teks surat:', e);
+    } catch {
+      setCopyFailed(true);
     }
   };
 
@@ -110,7 +116,7 @@ ${letter.doctorNoteClosing}
       notify('Surat dokter berhasil disimpan ke akunmu.', '/dashboard');
       onFinish();
       onClose();
-      router.push('/dashboard');
+      if (!fromChat) router.push('/dashboard');
     } catch {
       setSaveError(true);
     } finally {
@@ -123,17 +129,17 @@ ${letter.doctorNoteClosing}
       <div className="relative w-full max-w-3xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh] print:max-h-none print:shadow-none print:border-none">
         
         {/* Modal Top Bar (Hidden saat di-print) */}
-        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-6 py-3.5 print:hidden">
+        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-4 py-3 sm:px-6 print:hidden">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-500 text-white shadow-xs">
               <FileText className="h-4 w-4" />
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-800">
-                Surat Bahan Bacaan Dokter Pemeriksa
+                Ringkasan untuk dokter
               </h2>
               <p className="text-[11px] text-slate-500">
-                {onFinish ? 'Surat siap. Pilih Simpan & Selesai untuk menyimpannya.' : 'Ringkasan keluhan untuk dibawa ke klinik atau faskes.'}
+                {basicLetter ? 'Ringkasan AI belum tersedia. Periksa jawaban dan pesan asli sebelum menyimpan.' : onFinish ? 'Surat siap. Pilih Simpan & Selesai untuk menyimpannya.' : 'Ringkasan keluhan untuk dibawa ke klinik atau faskes.'}
               </p>
             </div>
           </div>
@@ -150,14 +156,6 @@ ${letter.doctorNoteClosing}
             </button>
             <button
               type="button"
-              onClick={handleCopy}
-              className="flex items-center gap-1.5 rounded-xl bg-brand-500 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-brand-700 transition"
-            >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? 'Tersalin!' : 'Salin Teks'}</span>
-            </button>
-            <button
-              type="button"
               onClick={onClose}
               disabled={isSaving}
               className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 transition"
@@ -169,7 +167,7 @@ ${letter.doctorNoteClosing}
         </div>
 
         {/* Isi Surat Medis (Print-Ready) */}
-        <div className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-6 text-slate-800 bg-white print:p-0">
+        <div className="flex-1 overflow-y-auto p-4 [overflow-wrap:anywhere] sm:p-8 space-y-6 text-slate-800 bg-white print:p-0">
           
           {/* KOP SURAT MEDIS RESMI */}
           <div className="border-b-2 border-slate-800 pb-5">
@@ -187,7 +185,7 @@ ${letter.doctorNoteClosing}
               </div>
 
               <div className="text-left text-[11px] text-slate-600 space-y-0.5 sm:text-right">
-                <p className="font-mono text-xs font-bold text-slate-800">
+                <p className="break-all font-mono text-xs font-bold text-slate-800">
                   ID: {letter.documentId}
                 </p>
                 <p>{letter.generatedAt}</p>
@@ -229,7 +227,7 @@ ${letter.doctorNoteClosing}
                 Gejala Tambahan:
               </span>
               <span className="font-semibold text-slate-800">
-                {letter.patientOverview.accompanyingSymptoms.join(', ') || 'Tidak ada'}
+                {letter.patientOverview.accompanyingSymptoms.join(', ') || 'Tidak dilaporkan'}
               </span>
             </div>
           </div>
@@ -240,7 +238,7 @@ ${letter.doctorNoteClosing}
               <Stethoscope className="h-4 w-4 text-brand-600" />
               <span>I. Ikhtisar Klinis Pasien (Clinical Summary)</span>
             </div>
-            <p className="text-xs sm:text-sm leading-relaxed text-slate-700 bg-surface/30 p-3.5 rounded-xl border border-brand-100/60 text-justify">
+            <p className="text-xs sm:text-sm leading-relaxed text-slate-700 bg-surface/30 p-3.5 rounded-xl border border-brand-100/60 text-left">
               {letter.clinicalSummary}
             </p>
           </div>
@@ -283,7 +281,7 @@ ${letter.doctorNoteClosing}
             <div className="rounded-xl border border-warning-line bg-warning-soft/40 p-3.5 space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-warning-strong uppercase">
                 <AlertTriangle className="h-4 w-4 text-warning" />
-                <span>Tanda Bahaya yang Diobservasi</span>
+                <span>Tanda Bahaya yang Perlu Diwaspadai</span>
               </div>
               <ul className="text-xs text-warning-strong space-y-1">
                 {letter.dangerSignsToWatch.map((danger, idx) => (
@@ -319,7 +317,7 @@ ${letter.doctorNoteClosing}
             </p>
             <div className="text-right">
               <span className="font-semibold text-slate-600 block">Sistem Medivue Triase Medis</span>
-              <span>Verifikasi Otomatis AI Triage</span>
+              <span>Belum diverifikasi dokter</span>
             </div>
           </div>
         </div>
@@ -331,24 +329,28 @@ ${letter.doctorNoteClosing}
           </p>
         )}
         <div className="border-t border-slate-100 bg-slate-50 px-6 py-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSaving}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition shadow-2xs"
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-slate-500" />
-            <span>Lanjut Obrolan Chat</span>
-          </button>
+          {onDelete && <DeleteLetterButton letter={letter} onDelete={onDelete} />}
+          {fromChat && (
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition shadow-2xs"
+            >
+              <MessageSquare className="h-3.5 w-3.5 text-slate-500" />
+              <span>Lanjut Obrolan Chat</span>
+            </button>
+          )}
 
-          <div className="flex items-center gap-2">
+          {copyFailed && <p role="alert" className="text-sm text-red-700">Gagal menyalin. Izinkan akses papan klip atau salin teks secara manual.</p>}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={handleCopy}
               className="flex items-center gap-1.5 rounded-xl border border-brand-300 bg-surface px-4 py-2 text-xs font-bold text-brand-700 hover:bg-surface transition"
             >
               {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              <span>{copied ? 'Tersalin ke Clipboard!' : 'Salin Seluruh Surat'}</span>
+              <span>{copied ? 'Tersalin' : 'Salin teks'}</span>
             </button>
 
             <button

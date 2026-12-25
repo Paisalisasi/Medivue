@@ -1,28 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import Link from 'next/link';
+import ProfilePhoto from './ProfilePhoto';
+import styles from './ProfilePanel.module.css';
+import { Cake, MapPin, Users, Check, HeartPulse, KeyRound, Pencil, Plus, Settings2, ShieldCheck, UserRound } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFeedback } from '@/contexts/FeedbackContext';
 import { getDisplayName } from '@/lib/displayName';
 import { supabase } from '@/lib/supabase/client';
 import { readProfileCache, saveProfileCache } from '@/lib/storage';
 import type { UserProfile } from '@/types/user';
-import {
-  Activity,
-  ArrowLeft,
-  Check,
-  HeartPulse,
-  KeyRound,
-  LogOut,
-  Mail,
-  MapPin,
-  Pill,
-  Save,
-  Sparkles,
-  User as UserIcon,
-  X,
-} from 'lucide-react';
-import { Skeleton } from '@/components/atoms/Skeleton';
 
 const AGE_OPTIONS: { value: NonNullable<UserProfile['age_range']>; label: string }[] = [
   { value: 'anak', label: 'Anak' },
@@ -53,525 +42,354 @@ function toggleItem(list: string[], item: string) {
   return list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item];
 }
 
-const inputClass =
-  'w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20';
+const tabs = [
+  { title: 'Profil Saya', subject: 'data pribadi', icon: UserRound, heading: 'Informasi pribadi', hint: 'Nama ini tampil di beranda dan surat dokter. Isi data lainnya sesuai kebutuhanmu.' },
+  { title: 'Kesehatan', subject: 'data kesehatan', icon: HeartPulse, heading: 'Informasi kesehatan', hint: 'Pilih kondisi dan alergi yang sesuai. Kamu bisa menambahkan lebih dari satu.' },
+  { title: 'Preferensi', subject: 'preferensi', icon: Settings2, heading: 'Preferensi jawaban', hint: 'Atur cara Medivue menjelaskan hasil cek gejala. Lihat contohnya saat kamu mengubah pilihan.' },
+  { title: 'Keamanan', icon: ShieldCheck, heading: 'Keamanan akun', hint: 'Gunakan email yang terhubung ke akun Medivue untuk mengubah kata sandi.' },
+];
 
-const glassCard = 'rounded-2xl border border-white/70 bg-white/80 p-5 shadow-sm backdrop-blur-md sm:p-6';
+const field = 'min-h-11 w-full max-w-xl rounded-xl border border-brand-200 bg-white px-4 py-2 text-base focus:border-brand-500 focus:ring-2 focus:ring-brand-200';
+const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#1b365d] px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60';
+const choice = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-brand-200 bg-white px-4 py-2 text-sm font-medium hover:border-brand-500 aria-pressed:border-[#005a9c] aria-pressed:bg-blue-100 aria-pressed:text-blue-900';
 
-interface ProfilePanelProps {
-  /** `page` = halaman penuh, `modal` = panel di dalam glass overlay. */
-  variant?: 'page' | 'modal';
+function Row({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className={styles.row}>
+      <dt>{title}</dt>
+      <dd>{children || <span className="font-normal text-slate-500">Belum diisi</span>}</dd>
+    </div>
+  );
 }
 
-export default function ProfilePanel({ variant = 'page' }: ProfilePanelProps) {
-  const { user, profile, isLoading, refreshProfile, resetPassword, updateDisplayName, signOut } = useAuth();
+interface HealthListProps {
+  title: string;
+  placeholder: string;
+  options: string[];
+  values: string[];
+  onChange: (values: string[]) => void;
+  input: string;
+  onInput: (text: string) => void;
+  editing: boolean;
+}
 
-  const [displayName, setDisplayName] = useState('');
-  const [ageRange, setAgeRange] = useState<UserProfile['age_range']>();
-  const [sex, setSex] = useState<UserProfile['sex']>();
-  const [conditions, setConditions] = useState<string[]>([]);
-  const [conditionInput, setConditionInput] = useState('');
-  const [allergies, setAllergies] = useState<string[]>([]);
-  const [allergyInput, setAllergyInput] = useState('');
-  const [region, setRegion] = useState('');
-  const [usesBpjs, setUsesBpjs] = useState(false);
-  const [tonePref, setTonePref] = useState<'santai' | 'formal'>('santai');
-  const [detailPref, setDetailPref] = useState<'ringkas' | 'detail'>('ringkas');
+function withCustom(values: string[], input: string) {
+  const value = input.trim();
+  if (!value || values.some(item => item.toLowerCase() === value.toLowerCase())) return values;
+  return [...values, value];
+}
 
-  const [isSaving, setIsSaving] = useState(false);
-  const [isSavePressed, setIsSavePressed] = useState(false);
-  const [isSendingReset, setIsSendingReset] = useState(false);
-  const [status, setStatus] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+function listChanged(saved: string[] = [], draft: string[] | undefined, input: string) {
+  const next = withCustom(draft ?? saved, input);
+  return next.length !== saved.length || next.some(item => !saved.includes(item));
+}
 
-  // Isi form dari profil Supabase, atau cache lokal bila profil belum termuat.
-  // Profil datang secara asinkron, sehingga sinkronisasi awal form memang
-  // memerlukan setState di dalam effect (pola yang sama dipakai StepChat).
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    const cached = user ? readProfileCache<UserProfile>(user.id) : null;
-    const active = profile ?? cached;
-    if (active) {
-      setAgeRange(active.age_range);
-      setSex(active.sex);
-      setConditions(active.conditions ?? []);
-      setAllergies(active.allergies ?? []);
-      setRegion(active.region ?? '');
-      setUsesBpjs(Boolean(active.uses_bpjs));
-      setTonePref(active.tone_pref ?? 'santai');
-      setDetailPref(active.detail_pref ?? 'ringkas');
-    }
-    setDisplayName(getDisplayName(user, ''));
-  }, [user, profile]);
-  /* eslint-enable react-hooks/set-state-in-effect */
+function HealthList({ title, placeholder, options, values, onChange, input, onInput, editing }: HealthListProps) {
+  if (!editing) return <Row title={title}>{values.join(', ')}</Row>;
 
-  const initial = (displayName.trim()?.[0] ?? user?.email?.[0] ?? 'M').toUpperCase();
-  const memberSince = user?.created_at
-    ? new Date(user.created_at).toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric',
-      })
-    : '—';
-
-  const addCustom = (value: string, list: string[], setList: (next: string[]) => void) => {
-    const trimmed = value.trim();
-    if (!trimmed || list.includes(trimmed)) return;
-    setList([...list, trimmed]);
-  };
-
-  const handleSave = async () => {
-    if (!user) return;
-    setIsSaving(true);
-    setStatus(null);
-
-    const payload = {
-      id: user.id,
-      age_range: ageRange ?? null,
-      sex: sex ?? null,
-      conditions,
-      allergies,
-      tone_pref: tonePref,
-      detail_pref: detailPref,
-      region: region.trim() || null,
-      uses_bpjs: usesBpjs,
-      updated_at: new Date().toISOString(),
-    };
-
-    let remoteOk = true;
-    try {
-      const { error } = await supabase.from('profiles').upsert(payload);
-      if (error) throw error;
-    } catch {
-      remoteOk = false;
-    }
-
-    // Cache lokal selalu disimpan agar profil tetap tersedia offline.
-    saveProfileCache(user.id, payload);
-
-    try {
-      const metaName =
-        typeof user.user_metadata?.display_name === 'string'
-          ? (user.user_metadata.display_name as string)
-          : '';
-      if (displayName.trim() && displayName.trim() !== metaName) {
-        await updateDisplayName(displayName.trim());
-      }
-    } catch {
-      // Nama tampilan gagal disimpan, profil kesehatan tetap tersimpan.
-    }
-
-    await refreshProfile();
-    setIsSaving(false);
-    setStatus(
-      remoteOk
-        ? { type: 'success', text: 'Profil tersimpan. Data ini dipakai sebagai konteks personalisasi AI saat cek gejala.' }
-        : { type: 'warning', text: 'Profil tersimpan di perangkat ini, tetapi gagal tersimpan ke server. Periksa koneksi lalu simpan ulang.' }
-    );
-  };
-
-  const handleSendReset = async () => {
-    if (!user?.email) return;
-    setIsSendingReset(true);
-    setStatus(null);
-    const { error } = await resetPassword(user.email);
-    setIsSendingReset(false);
-    setStatus(
-      error
-        ? { type: 'error', text: error.message }
-        : { type: 'success', text: 'Tautan ubah kata sandi dikirim ke email kamu. Buka inbox/spam lalu ikuti tautannya.' }
-    );
-  };
+  function add() {
+    onChange(withCustom(values, input));
+    onInput('');
+  }
 
   return (
-    <div className="relative w-full">
-      {variant === 'page' && (
-        <Link
-          href="/dashboard"
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition hover:text-brand-700"
-        >
-          <ArrowLeft className="h-4 w-4" /> Kembali ke dashboard
-        </Link>
-      )}
-
-      <p
-        className={`text-xs font-bold uppercase tracking-[.16em] text-brand-500 ${
-          variant === 'page' ? 'mt-6' : 'pr-12'
-        }`}
-      >
-        Profil pengguna
-      </p>
-      <h1 className="mt-2 text-3xl font-semibold tracking-[-.04em] text-brand-700 sm:text-4xl">
-        Halo, {displayName || 'teman Medivue'}.
-      </h1>
-      <p className="mt-2 text-sm leading-6 text-slate-600">
-        Lengkapi profil kesehatanmu agar saran AI lebih personal. Semua bersifat opsional dan
-        bisa diubah kapan saja.
-      </p>
-
-      {/* ── Kartu akun ── */}
-      <section className={`mt-8 ${glassCard}`}>
-        <div className="flex items-center gap-4">
-          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-brand-500 text-xl font-bold text-white">
-            {initial}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-lg font-semibold text-brand-700">
-              {displayName || 'Pengguna Medivue'}
-            </p>
-            <p className="mt-0.5 flex items-center gap-1.5 truncate text-sm text-slate-500">
-              <Mail className="h-3.5 w-3.5 shrink-0" />
-              {user?.email ?? '—'}
-            </p>
-            <p className="mt-0.5 text-xs text-slate-400">Bergabung sejak {memberSince}</p>
-          </div>
-        </div>
-
-        <div className="mt-5">
-          <label htmlFor={`display-name-${variant}`} className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-            <UserIcon className="h-3.5 w-3.5" /> Nama tampilan
-          </label>
-          <input
-            id={`display-name-${variant}`}
-            type="text"
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            placeholder="Nama panggilanmu"
-            maxLength={40}
-            className={inputClass}
-          />
-        </div>
-
-        <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-          <button
-            type="button"
-            onClick={handleSendReset}
-            disabled={isSendingReset || isLoading}
-            className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {isSendingReset ? <Skeleton className="h-2.5 w-6" /> : <KeyRound className="h-4 w-4" />}
-            Kirim tautan ubah kata sandi
+    <Row title={title}>
+      <div className="flex flex-wrap gap-2">
+        {[...new Set([...options, ...values])].map(item => (
+          <button key={item} type="button" className={choice + ' max-w-full [overflow-wrap:anywhere]'}
+            aria-pressed={values.includes(item)} onClick={() => onChange(toggleItem(values, item))}>
+            {values.includes(item) && <Check size={16} />}{item}
           </button>
-          <button
-            type="button"
-            onClick={() => signOut()}
-            className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-danger-line bg-danger-soft px-4 py-2.5 text-sm font-semibold text-danger-strong transition hover:bg-danger-line/40"
-          >
-            <LogOut className="h-4 w-4" />
-            Keluar dari akun
-          </button>
-        </div>
-      </section>
-
-      {/* ── Kartu kesehatan ── */}
-      <section className={`mt-4 ${glassCard}`}>
-        <p className="flex items-center gap-2 text-sm font-semibold text-brand-700">
-          <HeartPulse className="h-4 w-4" /> Profil kesehatan
-        </p>
-        <p className="mt-1 text-xs leading-5 text-slate-500">
-          Dipakai sebagai konteks saat AI menganalisis keluhanmu.
-        </p>
-
-        <p className="mb-2 mt-5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          Rentang usia
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {AGE_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setAgeRange(option.value)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                ageRange === option.value
-                  ? 'border-brand-500 bg-brand-500 text-white shadow-xs'
-                  : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300 hover:bg-surface'
-              }`}
-            >
-              {ageRange === option.value && <Check className="h-3.5 w-3.5" />}
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        <p className="mb-2 mt-5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          Jenis kelamin
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {SEX_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setSex(option.value)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                sex === option.value
-                  ? 'border-brand-500 bg-brand-500 text-white shadow-xs'
-                  : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300 hover:bg-surface'
-              }`}
-            >
-              {sex === option.value && <Check className="h-3.5 w-3.5" />}
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        <p className="mb-2 mt-5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          <Activity className="h-3.5 w-3.5" /> Riwayat kondisi khusus
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {[...CONDITION_PRESETS, ...conditions.filter((item) => !CONDITION_PRESETS.includes(item))].map(
-            (option) => {
-              const selected = conditions.includes(option);
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setConditions((prev) => toggleItem(prev, option))}
-                  title={selected ? 'Ketuk untuk menghapus' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    selected
-                      ? 'border-brand-500 bg-brand-500 text-white shadow-xs'
-                      : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300 hover:bg-surface'
-                  }`}
-                >
-                  {selected &&
-                    (CONDITION_PRESETS.includes(option) ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <X className="h-3.5 w-3.5" />
-                    ))}
-                  {option}
-                </button>
-              );
+        ))}
+      </div>
+      <div className="mt-3 flex max-w-xl gap-2">
+        <input aria-label={placeholder} placeholder={placeholder} value={input} className={field + ' min-w-0'}
+          onChange={event => onInput(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              add();
             }
-          )}
-        </div>
-        <div className="mt-2 flex gap-2">
-          <input
-            type="text"
-            value={conditionInput}
-            onChange={(event) => setConditionInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                addCustom(conditionInput, conditions, setConditions);
-                setConditionInput('');
-              }
-            }}
-            placeholder="Kondisi lain (opsional)"
-            className={`${inputClass} min-w-0 flex-1`}
-          />
-          <button
-            type="button"
-            onClick={() => {
-              addCustom(conditionInput, conditions, setConditions);
-              setConditionInput('');
-            }}
-            disabled={!conditionInput.trim()}
-            className="shrink-0 rounded-xl border border-brand-700/10 bg-white px-4 py-2.5 text-xs font-semibold text-brand-700 transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Tambah
-          </button>
-        </div>
+          }} />
+        <button type="button" disabled={!input.trim()} onClick={add} className={choice + ' disabled:opacity-50'}>
+          <Plus size={16} />Tambah
+        </button>
+      </div>
+    </Row>
+  );
+}
 
-        <p className="mb-2 mt-5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          <Pill className="h-3.5 w-3.5" /> Alergi
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {[...ALLERGY_PRESETS, ...allergies.filter((item) => !ALLERGY_PRESETS.includes(item))].map(
-            (option) => {
-              const selected = allergies.includes(option);
-              return (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => setAllergies((prev) => toggleItem(prev, option))}
-                  title={selected ? 'Ketuk untuk menghapus' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    selected
-                      ? 'border-brand-500 bg-brand-500 text-white shadow-xs'
-                      : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300 hover:bg-surface'
-                  }`}
-                >
-                  {selected &&
-                    (ALLERGY_PRESETS.includes(option) ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <X className="h-3.5 w-3.5" />
-                    ))}
-                  {option}
-                </button>
-              );
-            }
-          )}
-        </div>
-        <div className="mt-2 flex gap-2">
-          <input
-            type="text"
-            value={allergyInput}
-            onChange={(event) => setAllergyInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                addCustom(allergyInput, allergies, setAllergies);
-                setAllergyInput('');
-              }
-            }}
-            placeholder="Alergi lain (opsional)"
-            className={`${inputClass} min-w-0 flex-1`}
-          />
-          <button
-            type="button"
-            onClick={() => {
-              addCustom(allergyInput, allergies, setAllergies);
-              setAllergyInput('');
-            }}
-            disabled={!allergyInput.trim()}
-            className="shrink-0 rounded-xl border border-brand-700/10 bg-white px-4 py-2.5 text-xs font-semibold text-brand-700 transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Tambah
-          </button>
-        </div>
+export default function ProfilePanel({ security = false }: { security?: boolean }) {
+  const { user, profile, refreshProfile, updateDisplayName } = useAuth();
+  const notify = useFeedback();
+  const [tab, setTab] = useState(security ? 3 : 0);
+  const [drafts, setDrafts] = useState<Partial<Record<number, Partial<UserProfile>>>>({});
+  const changes = drafts[tab];
+  const editing = changes !== undefined;
+  const subject = tabs[tab].subject;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [nameInput, setNameInput] = useState<string | null>(null);
+  const [condition, setCondition] = useState('');
+  const [allergy, setAllergy] = useState('');
+  const [cached] = useState(() => user ? readProfileCache<UserProfile>(user.id) : null);
 
-        <div className="mt-5 grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor={`region-${variant}`} className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
-              <MapPin className="h-3.5 w-3.5" /> Wilayah / kota
-            </label>
-            <input
-              id={`region-${variant}`}
-              type="text"
-              value={region}
-              onChange={(event) => setRegion(event.target.value)}
-              placeholder="Contoh: Bandung"
-              maxLength={60}
-              className={inputClass}
-            />
-          </div>
-          <div>
-            <p className="mb-1.5 text-xs font-semibold text-slate-600">Kepesertaan BPJS</p>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={usesBpjs}
-              onClick={() => setUsesBpjs((value) => !value)}
-              className={`inline-flex min-h-11 w-full items-center justify-between rounded-xl border px-4 py-2.5 text-sm font-medium transition ${
-                usesBpjs
-                  ? 'border-brand-500 bg-brand-50 text-brand-700'
-                  : 'border-slate-300 bg-white text-slate-600'
-              }`}
-            >
-              Saya peserta BPJS Kesehatan
-              <span
-                className={`flex h-5 w-5 items-center justify-center rounded-full border transition ${
-                  usesBpjs ? 'border-brand-500 bg-brand-500 text-white' : 'border-slate-300 bg-white text-transparent'
-                }`}
-              >
-                <Check className="h-3 w-3" />
+  const saved = user && profile?.id === user.id ? profile : cached;
+  const data = { ...saved, ...changes };
+  const name = getDisplayName(user);
+  const memberSince = user?.created_at && new Date(user.created_at).toLocaleDateString('id-ID', { dateStyle: 'long' });
+  const tone = data.tone_pref ?? 'santai';
+  const detail = data.detail_pref ?? 'ringkas';
+  const personal = { ...saved, ...drafts[0] };
+  const health = drafts[1];
+  const preferences = { ...saved, ...drafts[2] };
+  const unsaved = [
+    (nameInput ?? name).trim() !== name.trim() ||
+      (personal.region ?? '').trim() !== (saved?.region ?? '').trim() ||
+      (personal.age_range ?? '') !== (saved?.age_range ?? '') ||
+      (personal.sex ?? '') !== (saved?.sex ?? ''),
+    listChanged(saved?.conditions ?? [], health?.conditions, condition) ||
+      listChanged(saved?.allergies ?? [], health?.allergies, allergy) ||
+      (health?.uses_bpjs !== undefined && health.uses_bpjs !== !!saved?.uses_bpjs),
+    (preferences.tone_pref ?? 'santai') !== (saved?.tone_pref ?? 'santai') ||
+      (preferences.detail_pref ?? 'ringkas') !== (saved?.detail_pref ?? 'ringkas'),
+  ];
+
+  useUnsavedChanges(unsaved.some(Boolean), 'Perubahan profil belum disimpan. Tinggalkan halaman dan buang perubahan?');
+  if (!user) return null;
+
+  function startEditing(fieldName?: string) {
+    setError('');
+    setDrafts(current => ({ ...current, [tab]: current[tab] ?? {} }));
+    if (fieldName) {
+      requestAnimationFrame(() => document.getElementById(fieldName)?.focus());
+    }
+  }
+
+  function personalField(id: string, title: string, icon: ReactNode, value: string | undefined, input: ReactNode) {
+    return (
+      <div className={styles.personalField}>
+        <dt><label htmlFor={editing ? id : undefined}>{icon}{title}</label></dt>
+        <dd>
+          {editing ? input : (
+            <button type="button" aria-label={'Ubah ' + title + ', ' + (value || 'belum diisi')}
+              className={styles.editValue} onClick={() => startEditing(id)}>
+              {value || <span className="inline-flex items-center gap-1 text-[15px] font-medium text-[#1261a0]"><Plus size={15} /> Tambahkan</span>}
+              {value && <Pencil size={15} aria-hidden="true" />}
+            </button>
+          )}
+        </dd>
+      </div>
+    );
+  }
+
+  function patch(values: Partial<UserProfile>) {
+    setDrafts(current => ({ ...current, [tab]: { ...current[tab], ...values } }));
+    setError('');
+  }
+
+  function stopEditing() {
+    setDrafts(current => ({ ...current, [tab]: undefined }));
+    if (tab === 0) setNameInput(null);
+    if (tab === 1) {
+      setCondition('');
+      setAllergy('');
+    }
+    setError('');
+  }
+
+  async function save() {
+    if (!user || saving || !editing || !subject) return;
+    const nextName = (nameInput ?? name).trim();
+    if (tab === 0 && !nextName) {
+      setError('Isi nama tampilan terlebih dahulu.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    // Only send edited fields so a late profile fetch cannot erase other settings.
+    const updates = { ...changes };
+    if (tab === 1 && condition.trim()) updates.conditions = withCustom(data.conditions ?? [], condition);
+    if (tab === 1 && allergy.trim()) updates.allergies = withCustom(data.allergies ?? [], allergy);
+    try {
+      if (Object.keys(updates).length) {
+        const { data: row, error: writeError } = await supabase.from('profiles').upsert({
+          ...updates, id: user.id, updated_at: new Date().toISOString(),
+          region: updates.region === undefined ? undefined : updates.region.trim() || null,
+          age_range: 'age_range' in updates ? updates.age_range ?? null : undefined,
+          sex: 'sex' in updates ? updates.sex ?? null : undefined,
+        }).select('*').single();
+        if (writeError) throw writeError;
+        saveProfileCache(user.id, row);
+        await refreshProfile();
+        setDrafts(current => ({ ...current, [tab]: {} }));
+      }
+      if (tab === 0 && nextName !== name) {
+        const result = await updateDisplayName(nextName);
+        if (result.error) {
+          setError('Nama belum tersimpan. ' + result.error.message);
+          return;
+        }
+      }
+      stopEditing();
+      notify(subject[0].toUpperCase() + subject.slice(1) + ' berhasil disimpan', '/profile', 'center');
+    } catch {
+      setError('Gagal menyimpan ' + subject + '. Periksa koneksimu lalu coba lagi.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.cover} aria-hidden="true">
+        <svg viewBox="0 0 1200 160" preserveAspectRatio="xMidYMid slice" className="size-full" fill="none">
+          <path fill="#fff" fillOpacity=".18" d="M0 50 Q190 160 500 95 T970 65 T1300 5 V200 H0Z"/>
+          <path fill="#167ca0" fillOpacity=".11" d="M0 60 Q300 185 580 126 T1020 92 T1300 20 V170 H0Z"/>
+          <path stroke="white" strokeOpacity=".6" strokeWidth="2" d="M-40 132 Q200 200 470 108 T860 96 T1230 18"/>
+          <path stroke="white" strokeOpacity=".88" strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M770 72h66l13-14 20 28 22-63 24 96 17-47h34q11-24 22 0h73"/>
+        </svg>
+      </div>
+      <div className={styles.content}>
+        <ProfilePhoto name={name} email={user.email} since={memberSince}/>
+
+        <div role="tablist" aria-label="Pengaturan profil" className={styles.tabs}>
+          {tabs.map(({ title, icon: Icon }, index) => (
+            <button key={title} type="button" role="tab" id={'tab-' + index} aria-selected={tab === index}
+              aria-label={unsaved[index] ? title + ', perubahan belum disimpan' : title}
+              disabled={saving} aria-controls="profile-section" tabIndex={tab === index ? 0 : -1}
+              onKeyDown={event => {
+                const target = {
+                  ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                  ArrowRight: (index + 1) % tabs.length,
+                  Home: 0,
+                  End: tabs.length - 1,
+                }[event.key];
+                if (target === undefined) return;
+                event.preventDefault();
+                const button = document.getElementById('tab-' + target);
+                button?.focus();
+                button?.click();
+              }}
+              onClick={() => { setTab(index); setError(''); }}
+              className={styles.tab}>
+              <span className="relative" aria-hidden="true">
+                <Icon size={18} />
+                {unsaved[index] && <span className={styles.unsavedDot} />}
               </span>
+              {title}
+            </button>
+          ))}
+        </div>
+
+        {unsaved.some(Boolean) && (
+          <p className="mt-3 flex items-center gap-2 text-sm font-medium text-amber-900">
+            <span className={styles.unsavedDot} aria-hidden="true" />Perubahan belum disimpan
+          </p>
+        )}
+        <section id="profile-section" role="tabpanel" aria-labelledby={'tab-' + tab} tabIndex={0} className={styles.section}>
+          <div className={styles.intro}>
+            <h2>{tabs[tab].heading}</h2>
+            <p>{tabs[tab].hint}</p>
+            {tab !== 3 && saved?.updated_at && <p className="text-xs">Data profil diperbarui {new Date(saved.updated_at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}</p>}
+            {!editing && subject && (
+              <button type="button" className={primary + ' mt-4'} onClick={() => startEditing()}>
+                <Pencil size={16} />Edit {subject}
+              </button>
+            )}
+          </div>
+          <fieldset disabled={saving} className="min-w-0">
+            <dl className={tab === 0 ? styles.personal : styles.list}>
+              {tab === 0 && (
+                <>
+                  {personalField('profile-name', 'Nama tampilan', <UserRound size={17} />, name,
+                    <input id="profile-name" aria-label="Nama tampilan" className={field} maxLength={80} value={nameInput ?? name}
+                      onChange={event => setNameInput(event.target.value)} />
+                  )}
+                  {personalField('profile-region', 'Kota atau wilayah', <MapPin size={17} />, data.region,
+                    <input id="profile-region" aria-label="Kota atau wilayah" className={field} maxLength={60} value={data.region ?? ''}
+                      onChange={event => patch({ region: event.target.value })} placeholder="Contoh: Bandung" />
+                  )}
+                  {personalField('profile-age', 'Rentang usia', <Cake size={17} />, AGE_OPTIONS.find(item => item.value === data.age_range)?.label,
+                    <select id="profile-age" aria-label="Rentang usia" className={field} value={data.age_range ?? ''}
+                      onChange={event => patch({ age_range: event.target.value as UserProfile['age_range'] || undefined })}>
+                      <option value="">Belum diisi</option>
+                      {AGE_OPTIONS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    </select>
+                  )}
+                  {personalField('profile-sex', 'Jenis kelamin', <Users size={17} />, SEX_OPTIONS.find(item => item.value === data.sex)?.label,
+                    <select id="profile-sex" aria-label="Jenis kelamin" className={field} value={data.sex ?? ''}
+                      onChange={event => patch({ sex: event.target.value as UserProfile['sex'] || undefined })}>
+                      <option value="">Belum diisi</option>
+                      {SEX_OPTIONS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    </select>
+                  )}
+                </>
+              )}
+              {tab === 1 && (
+                <>
+                  <HealthList title="Kondisi khusus" placeholder="Kondisi lain" editing={editing}
+                    options={CONDITION_PRESETS} values={data.conditions ?? []} input={condition} onInput={setCondition}
+                    onChange={conditions => patch({ conditions })} />
+                  <HealthList title="Alergi" placeholder="Alergi lain" editing={editing}
+                    options={ALLERGY_PRESETS} values={data.allergies ?? []} input={allergy} onInput={setAllergy}
+                    onChange={allergies => patch({ allergies })} />
+                  <Row title="BPJS Kesehatan">
+                    {editing ? (
+                      <label className="flex min-h-11 items-center gap-3">
+                        <input type="checkbox" className="size-5 accent-[#005a9c]" checked={!!data.uses_bpjs}
+                          onChange={event => patch({ uses_bpjs: event.target.checked })} />Saya peserta BPJS Kesehatan
+                      </label>
+                    ) : data.uses_bpjs ? 'Peserta' : 'Belum ditandai sebagai peserta'}
+                  </Row>
+                </>
+              )}
+              {tab === 2 && (
+                <>
+                  <Row title="Gaya bahasa">
+                    {editing ? <div className="flex gap-2">
+                      <button type="button" className={choice} aria-pressed={tone === 'santai'} onClick={() => patch({ tone_pref: 'santai' })}>Santai</button>
+                      <button type="button" className={choice} aria-pressed={tone === 'formal'} onClick={() => patch({ tone_pref: 'formal' })}>Formal</button>
+                    </div> : tone === 'santai' ? 'Santai' : 'Formal'}
+                  </Row>
+                  <Row title="Panjang jawaban">
+                    {editing ? <div className="flex gap-2">
+                      <button type="button" className={choice} aria-pressed={detail === 'ringkas'} onClick={() => patch({ detail_pref: 'ringkas' })}>Ringkas</button>
+                      <button type="button" className={choice} aria-pressed={detail === 'detail'} onClick={() => patch({ detail_pref: 'detail' })}>Detail</button>
+                    </div> : detail === 'ringkas' ? 'Ringkas' : 'Detail'}
+                  </Row>
+                  <Row title="Contoh jawaban">
+                    <blockquote className="max-w-xl border-l-2 border-brand-400 pl-4 leading-7">
+                      {tone === 'formal' ? 'Kapan Anda mulai merasakan keluhan ini?' : 'Kapan kamu mulai merasa seperti ini?'}
+                      {detail === 'detail' && (tone === 'formal' ? ' Jika Anda tidak mengingat waktu pastinya, silakan berikan perkiraan dalam jam atau hari.' : ' Kalau lupa tepatnya, cukup kira-kira aja, misalnya sejak tadi pagi atau dua hari lalu.')}
+                    </blockquote>
+                  </Row>
+                </>
+              )}
+              {tab === 3 && (
+                <>
+                  <Row title="Email akun">{user.email}</Row>
+                  <Row title="Kata sandi">
+                    <p className="mb-4 text-sm font-normal text-slate-600">Periksa email akunmu di halaman Lupa Kata Sandi sebelum mengirim tautan reset.</p>
+                    <Link href="/auth/forgot" className={primary}>
+                      <KeyRound size={17} />Ubah kata sandi
+                    </Link>
+                  </Row>
+                </>
+              )}
+            </dl>
+          </fieldset>
+        </section>
+        {error && <p role="alert" className="my-4 text-sm font-medium text-danger-strong">{error}</p>}
+        {editing && (
+          <div className={styles.actions}>
+            <button disabled={saving} onClick={stopEditing} className={choice}>Batal</button>
+            <button disabled={saving} onClick={save} className={primary}>
+              <Check size={17} />{saving ? 'Menyimpan…' : 'Simpan ' + subject}
             </button>
           </div>
-        </div>
-      </section>
-
-      {/* ── Kartu preferensi AI ── */}
-      <section className={`mt-4 ${glassCard}`}>
-        <p className="flex items-center gap-2 text-sm font-semibold text-brand-700">
-          <Sparkles className="h-4 w-4" /> Preferensi jawaban AI
-        </p>
-
-        <p className="mb-2 mt-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          Gaya bahasa
-        </p>
-        <div className="grid grid-cols-2 gap-2">
-          {(
-            [
-              { value: 'santai', label: 'Santai', hint: 'Hangat seperti teman' },
-              { value: 'formal', label: 'Formal', hint: 'Sopan seperti dokter' },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setTonePref(option.value)}
-              className={`rounded-xl border px-4 py-3 text-left transition ${
-                tonePref === option.value
-                  ? 'border-brand-500 bg-brand-50 text-brand-700 ring-2 ring-brand-500/20'
-                  : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300'
-              }`}
-            >
-              <span className="block text-sm font-semibold">{option.label}</span>
-              <span className="mt-0.5 block text-[11px] opacity-80">{option.hint}</span>
-            </button>
-          ))}
-        </div>
-
-        <p className="mb-2 mt-4 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-          Kedalaman informasi
-        </p>
-        <div className="grid grid-cols-2 gap-2">
-          {(
-            [
-              { value: 'ringkas', label: 'Ringkas', hint: 'Langsung ke inti' },
-              { value: 'detail', label: 'Detail', hint: 'Penjelasan lengkap' },
-            ] as const
-          ).map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setDetailPref(option.value)}
-              className={`rounded-xl border px-4 py-3 text-left transition ${
-                detailPref === option.value
-                  ? 'border-brand-500 bg-brand-50 text-brand-700 ring-2 ring-brand-500/20'
-                  : 'border-slate-200 bg-white/70 text-slate-700 hover:border-brand-300'
-              }`}
-            >
-              <span className="block text-sm font-semibold">{option.label}</span>
-              <span className="mt-0.5 block text-[11px] opacity-80">{option.hint}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {status && (
-        <div
-          role="status"
-          className={`mt-4 flex items-start gap-2.5 rounded-xl border p-3.5 text-xs leading-5 ${
-            status.type === 'success'
-              ? 'border-success-line bg-success-soft text-success-strong'
-              : status.type === 'warning'
-                ? 'border-warning-line bg-warning-soft text-warning-strong'
-                : 'border-danger-line bg-danger-soft text-danger-strong'
-          }`}
-        >
-          {status.text}
-        </div>
-      )}
-
-      <button
-        type="button"
-        onClick={handleSave}
-        onPointerDown={() => setIsSavePressed(true)}
-        onPointerUp={() => setIsSavePressed(false)}
-        onPointerLeave={() => setIsSavePressed(false)}
-        onPointerCancel={() => setIsSavePressed(false)}
-        disabled={isSaving || isLoading}
-        className={`mt-4 inline-flex min-h-12 w-full touch-manipulation select-none items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold text-white transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed disabled:opacity-60 ${
-          isSavePressed
-            ? 'scale-[0.99] border-brand-700 bg-brand-700 shadow-lg shadow-brand-500/30 ring-2 ring-brand-500/40 ring-offset-2 ring-offset-white'
-            : 'border-brand-500 bg-brand-500 shadow-lg shadow-brand-950/10 hover:border-brand-600 hover:bg-brand-600 hover:shadow-xl hover:shadow-brand-500/25 active:border-brand-700 active:bg-brand-700 active:shadow-md'
-        }`}
-      >
-        {isSaving ? (
-          <>
-            <Skeleton className="h-2.5 w-6" />
-            Menyimpan profil...
-          </>
-        ) : (
-          <>
-            <Save className="h-4 w-4" />
-            Simpan profil
-          </>
         )}
-      </button>
+      </div>
     </div>
   );
 }

@@ -19,4 +19,10 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    files: ['src/app/**/layout.tsx'],
+    rules: {
+      'react-refresh/only-export-components': ['error', { allowExportNames: ['metadata', 'viewport'] }],
+    },
+  },
 ])

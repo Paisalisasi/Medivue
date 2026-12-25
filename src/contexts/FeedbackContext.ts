@@ -2,5 +2,6 @@
 
 import { createContext, useContext } from 'react';
 
-export const FeedbackContext = createContext<(message: string, destination: string) => void>(() => {});
+export type FeedbackPosition = 'corner' | 'center';
+export const FeedbackContext = createContext<(message: string, destination: string, position?: FeedbackPosition) => void>(() => {});
 export const useFeedback = () => useContext(FeedbackContext);

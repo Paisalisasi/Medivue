@@ -62,7 +62,7 @@ function AuthContent() {
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
   const isLockedOut = isLogin && lockoutRemaining > 0;
 
-  const { user, isLoading, signIn, signUp, signInWithGoogle } = useAuth();
+  const { user, isLoading, expired, signIn, signUp, signInWithGoogle } = useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawRedirect = searchParams.get('redirect');
@@ -77,30 +77,24 @@ function AuthContent() {
       setIsGoogleLoading(false);
     });
 
-    // Bersihkan parameter error dari URL agar tidak muncul ulang saat refresh.
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete('oauth_error');
     window.history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
   }, [oauthErrorCode]);
 
   useEffect(() => {
-    // Reset status loading bila pengguna menekan tombol Back dari halaman Google (bfcache).
     const handlePageShow = () => setIsGoogleLoading(false);
     window.addEventListener('pageshow', handlePageShow);
     return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
 
   useEffect(() => {
-    if (!lockoutUntil) {
-      setLockoutRemaining(0);
-      return;
-    }
+    if (!lockoutUntil) return;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((lockoutUntil - Date.now()) / 1000));
       setLockoutRemaining(remaining);
       if (remaining <= 0) setLockoutUntil(null);
     };
-    tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [lockoutUntil]);
@@ -258,7 +252,9 @@ function AuthContent() {
             </h1>
             <p className="mt-2 text-sm leading-6 text-slate-600">
               {isLogin
-                ? 'Masuk untuk mulai cek gejala dan mengakses catatan harianmu.'
+                ? expired || searchParams.get('expired') === '1'
+                  ? 'Sesi berakhir setelah 5 menit tanpa aktivitas. Masuk lagi untuk melanjutkan.'
+                  : 'Masuk untuk mulai cek gejala dan mengakses catatan harianmu.'
                 : 'Buat akun untuk mulai cek gejala dan menyimpan riwayat kesehatanmu.'}
             </p>
           </div>

@@ -25,20 +25,15 @@ export const viewport: Viewport = {
 
 export default function RootLayout({
   children,
-  modal,
 }: Readonly<{
   children: React.ReactNode;
-  modal: React.ReactNode;
 }>) {
   return (
     <html lang="id">
       <body className="flex min-h-screen flex-col bg-surface text-slate-900 antialiased selection:bg-brand-200 selection:text-brand-900">
         <FeedbackProvider>
           <AuthProvider>
-            <ShellLayout>
-              {children}
-              {modal}
-            </ShellLayout>
+            <ShellLayout>{children}</ShellLayout>
           </AuthProvider>
         </FeedbackProvider>
       </body>

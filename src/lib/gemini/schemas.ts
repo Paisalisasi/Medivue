@@ -5,6 +5,7 @@
 export const TRIAGE_JSON_SCHEMA = {
   type: "object",
   properties: {
+    isHealthComplaint: { type: "boolean" },
     urgencyLevel: {
       type: "string",
       enum: ["darurat", "segera", "terjadwal", "pantau_di_rumah"],
@@ -43,6 +44,7 @@ export const TRIAGE_JSON_SCHEMA = {
     },
   },
   required: [
+    "isHealthComplaint",
     "urgencyLevel",
     "reasoning",
     "commonCauses",

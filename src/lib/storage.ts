@@ -1,3 +1,5 @@
+import type { ChatMessage } from '@/types/session';
+
 /**
  * Penyimpanan lokal Medivue.
  *
@@ -8,8 +10,6 @@
 const SESSION_PREFIX = 'medivue_sessions_';
 const LEGACY_SESSION_PREFIX = 'tenangcek_sessions_';
 
-export const LETTERS_KEY = 'medivue_doctor_letters';
-const LEGACY_LETTERS_KEY = 'tenangcek_doctor_letters';
 
 function readArray<T>(key: string): T[] | null {
   if (typeof window === 'undefined') return null;
@@ -119,9 +119,7 @@ export function clearCheckinDraft(userId: string) {
   }
 }
 
-// Sesi triase aktif: supaya refresh di tengah tanya jawab AI tidak
-// melempar user keluar. Hanya dihapus saat user keluar eksplisit
-// (Reset Gejala / tombol kembali ke dashboard).
+// Pointer to the current check-in. Each conversation has its own pending copy.
 const TRIAGE_SESSION_KEY = 'medivue_triage_session';
 
 export interface TriageSession {
@@ -170,6 +168,22 @@ export function clearCheckinProgress(userId: string) {
   clearTriageSession(userId);
 }
 
+export function readPendingChat(userId: string, id: string) {
+  return readArray<ChatMessage>(`medivue_chat_${userId}_${id}`);
+}
+
+export function savePendingChat(userId: string, id: string, messages: ChatMessage[]) {
+  return writeArray(`medivue_chat_${userId}_${id}`, messages);
+}
+
+export function clearPendingChat(userId: string, id: string) {
+  try {
+    window.localStorage.removeItem(`medivue_chat_${userId}_${id}`);
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
 const PROFILE_CACHE_PREFIX = 'medivue_profile_';
 
 export function getProfileCacheKey(userId?: string | null) {
@@ -194,15 +208,9 @@ export function clearProfileCache(userId?: string | null) {
   }
 }
 
-export function readLetters<T>(): T[] {
-  const current = readArray<T>(LETTERS_KEY);
-  if (current) return current;
-
-  const legacy = readArray<T>(LEGACY_LETTERS_KEY);
-  migrate(LETTERS_KEY, LEGACY_LETTERS_KEY, legacy);
-  return legacy ?? [];
-}
-
-export function saveLetters<T>(letters: T[]) {
-  return writeArray(LETTERS_KEY, letters);
+export function pendingKeys(userId: string) {
+  const keys = [getSessionStorageKey(userId), LEGACY_SESSION_PREFIX + userId, CHECKIN_DRAFT_KEY + '_' + userId];
+  return Object.keys(window.localStorage).filter(key =>
+    (keys.includes(key) || key.startsWith('medivue_chat_' + userId + '_')) &&
+    window.localStorage.getItem(key) !== '[]');
 }

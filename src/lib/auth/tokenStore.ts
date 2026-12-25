@@ -4,14 +4,16 @@
  */
 
 interface MemoryToken {
+  owner: string;
   accessToken: string;
   expiresAtMs: number;
 }
 
+let generation = 0;
 let currentToken: MemoryToken | null = null;
 let inflightRefresh: Promise<string | null> | null = null;
 
-export function setMemoryAccessToken(accessToken: string | null, expiresAtSeconds?: number | null) {
+export function setMemoryAccessToken(accessToken: string | null, expiresAtSeconds: number | null | undefined, owner: string) {
   if (!accessToken) {
     currentToken = null;
     return;
@@ -20,10 +22,11 @@ export function setMemoryAccessToken(accessToken: string | null, expiresAtSecond
     typeof expiresAtSeconds === 'number' && Number.isFinite(expiresAtSeconds)
       ? expiresAtSeconds * 1000
       : Date.now() + 55 * 60_000;
-  currentToken = { accessToken, expiresAtMs };
+  currentToken = { accessToken, expiresAtMs, owner };
 }
 
 export function clearMemoryAccessToken() {
+  generation++;
   currentToken = null;
   inflightRefresh = null;
 }
@@ -35,7 +38,8 @@ export function clearMemoryAccessToken() {
 export async function getValidAccessToken(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
 
-  if (currentToken && currentToken.expiresAtMs - Date.now() > 60_000) {
+  if (!currentToken) return null;
+  if (currentToken.expiresAtMs - Date.now() > 60_000) {
     return currentToken.accessToken;
   }
 
@@ -43,6 +47,8 @@ export async function getValidAccessToken(): Promise<string | null> {
     return inflightRefresh;
   }
 
+  const owner = currentToken.owner;
+  const version = generation;
   inflightRefresh = (async () => {
     try {
       const response = await fetch('/api/auth/session', {
@@ -50,16 +56,19 @@ export async function getValidAccessToken(): Promise<string | null> {
         credentials: 'same-origin',
         cache: 'no-store',
       });
+      if (generation !== version) return null;
       if (!response.ok) {
-        currentToken = null;
+        if (response.status === 401) currentToken = null;
         return null;
       }
       const payload = (await response.json()) as {
+        user?: {id:string};
         accessToken?: string | null;
         expiresAt?: number | null;
       };
-      if (typeof payload.accessToken === 'string' && payload.accessToken) {
-        setMemoryAccessToken(payload.accessToken, payload.expiresAt);
+      if (generation !== version) return null;
+      if (payload.user?.id === owner && typeof payload.accessToken === 'string' && payload.accessToken) {
+        setMemoryAccessToken(payload.accessToken, payload.expiresAt, owner);
         return payload.accessToken;
       }
       currentToken = null;
@@ -67,7 +76,7 @@ export async function getValidAccessToken(): Promise<string | null> {
     } catch {
       return null;
     } finally {
-      inflightRefresh = null;
+      if (generation === version) inflightRefresh = null;
     }
   })();
 

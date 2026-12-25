@@ -12,7 +12,9 @@ export const metadata = {
 export default function CheckinPage() {
   return (
     <AuthGuard>
-      <StepChat />
+      <React.Suspense fallback={<p role="status" className="p-10 text-center">Memuat pemeriksaan…</p>}>
+        <StepChat />
+      </React.Suspense>
     </AuthGuard>
   );
 }

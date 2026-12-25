@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
+import { IDLE_MS } from './idle';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import type { User } from '@supabase/supabase-js';
@@ -11,12 +12,12 @@ import {
 } from './security';
 
 export const OAUTH_TX_COOKIE = 'mv_oauth_tx';
-export const ACCESS_TOKEN_COOKIE = 'mv_at';
-export const REFRESH_TOKEN_COOKIE = 'mv_rt';
+export const ACCESS_TOKEN_COOKIE = 'mv_at_v2';
+export const REFRESH_TOKEN_COOKIE = 'mv_rt_v2';
 export const OAUTH_FLASH_COOKIE = 'mv_oauth_flash';
 
 const OAUTH_TX_MAX_AGE_SECONDS = 600; // 10 menit
-const REFRESH_TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 hari
+const SESSION_SECONDS = IDLE_MS / 1000;
 const PKCE_CODE_PATTERN = /^[A-Za-z0-9._~-]{16,512}$/;
 const IP_PATTERN = /^[a-fA-F0-9:.]{3,45}$/;
 const MAX_RATE_BUCKETS = 10_000;
@@ -294,17 +295,12 @@ export function setSessionCookies(
   session: { access_token: string; refresh_token: string; expires_in?: number }
 ) {
   const secure = shouldUseSecureCookies(request);
-  const accessMaxAge =
-    typeof session.expires_in === 'number' && session.expires_in > 0
-      ? Math.min(session.expires_in, 60 * 60 * 24)
-      : 3600;
-
   response.cookies.set(ACCESS_TOKEN_COOKIE, session.access_token, {
     httpOnly: true,
     sameSite: 'lax',
     secure,
     path: '/',
-    maxAge: accessMaxAge,
+    maxAge: SESSION_SECONDS,
   });
 
   response.cookies.set(REFRESH_TOKEN_COOKIE, session.refresh_token, {
@@ -312,7 +308,7 @@ export function setSessionCookies(
     sameSite: 'lax',
     secure,
     path: '/',
-    maxAge: REFRESH_TOKEN_MAX_AGE_SECONDS,
+    maxAge: SESSION_SECONDS,
   });
 }
 
@@ -335,6 +331,8 @@ export function clearSessionCookies(response: NextResponse, request: Request) {
     path: '/',
     maxAge: 0,
   };
+  response.cookies.set('mv_at', '', expired);
+  response.cookies.set('mv_rt', '', expired);
   response.cookies.set(ACCESS_TOKEN_COOKIE, '', expired);
   response.cookies.set(REFRESH_TOKEN_COOKIE, '', expired);
   response.cookies.set(OAUTH_FLASH_COOKIE, '', {

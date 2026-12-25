@@ -17,7 +17,7 @@ import { useAuth } from '@/hooks/useAuth';
  * - Ada BottomNav (halaman selain beranda): dinaikkan agar tidak tertutup nav.
  * - Tanpa BottomNav (mis. beranda): menempel rapat ke sudut kanan bawah.
  */
-export default function FAB() {
+export default function FAB({ inline = false }: { inline?: boolean }) {
   const [open, setOpen] = useState(false);
   const [aiChatActive, setAiChatActive] = useState(false);
   const pathname = usePathname();
@@ -72,6 +72,12 @@ export default function FAB() {
 
   return (
     <>
+      {inline ? (
+        <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open}
+          aria-label="Catatan penting Medivue" className="grid size-10 place-items-center rounded-full text-brand-700 hover:bg-brand-100">
+          <Info size={20} />
+        </button>
+      ) : (
       <div className={`fixed z-40 ${positionClass}`}>
         <button
           type="button"
@@ -98,6 +104,8 @@ export default function FAB() {
           />
         </button>
       </div>
+
+      )}
 
       {open && (
         <div

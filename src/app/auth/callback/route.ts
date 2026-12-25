@@ -114,7 +114,7 @@ export async function GET(request: Request) {
     await userClient.from('profiles').upsert(
       {
         id: session.user.id,
-        age_range: 'dewasa_muda',
+        age_range: null,
         tone_pref: 'santai',
         detail_pref: 'ringkas',
       },

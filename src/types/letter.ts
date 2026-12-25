@@ -1,4 +1,6 @@
 export interface DoctorLetterData {
+  sessionId?: string;
+  savedAt?: string;
   documentId: string;
   generatedAt: string;
   patientOverview: {

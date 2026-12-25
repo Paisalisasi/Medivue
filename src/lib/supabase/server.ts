@@ -8,15 +8,10 @@ function extractTokenFromHeader(request: Request): string | null {
 
 // Use the caller's JWT with the public key so RLS remains enforced.
 export async function authenticateRequest(request: Request) {
-  let token = extractTokenFromHeader(request);
-  if (!token) {
-    const isSafeMethod = request.method === 'GET' || request.method === 'HEAD';
-    if (!isSafeMethod && !verifySameOrigin(request)) {
-      return null;
-    }
-    token = (await readSessionCookies()).accessToken;
-  }
-  if (!token) return null;
+  const {accessToken:token} = await readSessionCookies();
+  const bearer = extractTokenFromHeader(request);
+  if (!token || (bearer && bearer !== token)) return null;
+  if (!bearer && !['GET','HEAD'].includes(request.method) && !verifySameOrigin(request)) return null;
 
   const client = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

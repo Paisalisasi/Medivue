@@ -1,4 +1,4 @@
-import { RedFlagRule, RedFlagCheckResult, SymptomPayload } from '@/types/triage';
+import type { TriageResult, RedFlagRule, RedFlagCheckResult, SymptomPayload } from '@/types/triage';
 
 /**
  * Red Flag Rules (Rule-Based Emergency Detector)
@@ -15,14 +15,14 @@ export const RED_FLAG_RULES: RedFlagRule[] = [
   },
   {
     id: 'severe_breathlessness',
-    keywords: ['sesak napas berat', 'sulit bernapas', 'napas berbunyi keras', 'bibir membiru', 'tidak bisa bernapas'],
+    keywords: ['sesak napas berat', 'sulit bernapas', 'susah bernapas', 'tidak bisa napas', 'napas berbunyi keras', 'bibir membiru', 'tidak bisa bernapas'],
     description: 'Kesulitan bernapas berat atau tidak dapat berbicara satu kalimat penuh.',
     severity: 'darurat',
     action: 'Segera ke IGD terdekat. Posisi duduk tegak dan longgarkan pakaian.',
   },
   {
     id: 'stroke_signs',
-    keywords: ['lemas sebelah', 'bicara pelo', 'mulut miring', 'mati rasa separuh', 'kebas mendadak'],
+    keywords: ['lemas sebelah', 'bicara pelo', 'bicara tiba tiba pelo', 'wajah mencong mendadak', 'mulut miring', 'mati rasa separuh', 'kebas mendadak'],
     description: 'Kelemahan tiba-tiba pada satu sisi wajah, tangan, atau kaki (tanda FAST).',
     severity: 'darurat',
     action: 'Segera bawa ke rumah sakit dengan fasilitas stroke/IGD dalam hitungan menit.',
@@ -50,7 +50,7 @@ export const RED_FLAG_RULES: RedFlagRule[] = [
   },
   {
     id: 'loss_of_consciousness',
-    keywords: ['pingsan', 'hilang kesadaran', 'linglung berat', 'tidak merespon'],
+    keywords: ['pingsan', 'hilang kesadaran', 'linglung berat', 'tidak merespon', 'tidak merespons', 'tidak sadarkan diri'],
     description: 'Penurunan kesadaran mendadak atau kebingungan berat.',
     severity: 'darurat',
     action: 'Segera bawa ke faskes darurat terdekat.',
@@ -60,17 +60,23 @@ export const RED_FLAG_RULES: RedFlagRule[] = [
 /**
  * Fungsi deterministik untuk mengecek apakah gejala user memicu Red Flag
  */
-export function checkRedFlags(payload: SymptomPayload): RedFlagCheckResult {
-  const combinedText = [
-    payload.mainSymptom,
-    ...(payload.accompanyingSymptoms || []),
-    payload.duration || '',
-  ]
-    .join(' ')
-    .toLowerCase();
+export function checkRedFlags(payload: Pick<SymptomPayload,'mainSymptom'|'duration'|'accompanyingSymptoms'> & {severity?:string}): RedFlagCheckResult {
+  const fields = [payload.mainSymptom, ...(payload.accompanyingSymptoms ?? []), payload.duration ?? '']
+    .map(text => text.normalize('NFKC').toLowerCase().replace(/nafas/g, 'napas')
+      .replace(/[-\s]+/g, ' '));
+
+  // The check-in stores the quick option and its severity in separate fields.
+  if (payload.severity === 'berat' && fields[0].trim() === 'sesak napas') fields[0] += ' berat';
 
   for (const rule of RED_FLAG_RULES) {
-    const matched = rule.keywords.some((keyword) => combinedText.includes(keyword.toLowerCase()));
+    const matched = rule.keywords.some(keyword => fields.some(text => {
+      for (const occurrence of text.matchAll(new RegExp('\\b' + keyword + '\\b', 'g'))) {
+        // A denial applies only directly before this occurrence, never to a later clause.
+        const prefix = text.slice(0, occurrence.index);
+        if (!/\b(?:tidak|tak|nggak|gak|ga|enggak|belum|tanpa)(?: ada| mengalami| merasa| merasakan| pernah)? $/.test(prefix)) return true;
+      }
+      return false;
+    }));
     if (matched) {
       return {
         hasRedFlag: true,
@@ -81,4 +87,25 @@ export function checkRedFlags(payload: SymptomPayload): RedFlagCheckResult {
   }
 
   return { hasRedFlag: false };
+}
+
+
+export function chatEmergency(messages: readonly {role:string; content:string}[]) {
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    if (typeof message.content !== 'string') continue;
+    const rule = checkRedFlags({mainSymptom:message.content}).matchedRule;
+    if (rule) return rule;
+  }
+}
+
+export function escalateChat(initial: TriageResult, messages: readonly {role:string; content:string}[]): TriageResult {
+  const rule = chatEmergency(messages);
+  if (!rule) return initial;
+  return {
+    ...initial, urgencyLevel:'darurat', isRedFlagTriggered:true,
+    reasoning:'Pesan pasien mengandung kemungkinan tanda bahaya. Cari pertolongan darurat sekarang.',
+    nextSteps:[rule.action], commonCauses:[], dangerSignsToWatch:[],
+    calmSupport:{message:'Minta bantuan orang di sekitar.',suggestBreathingExercise:false},
+  };
 }

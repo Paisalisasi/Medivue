@@ -1,13 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { SymptomPayload, TriageResult, UrgencyLevel } from '@/types/triage';
 import {
   Send,
   Sparkles,
   Bot,
-  User as UserIcon,
   RotateCcw,
   AlertTriangle,
   HeartPulse,
@@ -20,26 +19,28 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import DoctorLetterModal from './DoctorLetterModal';
+import UserAvatar from '@/components/organisms/profile/UserAvatar';
 import { Skeleton, SkeletonLines } from '@/components/atoms/Skeleton';
 import BreathingExercise from '@/components/organisms/calm/BreathingExercise';
 import RedFlagAlert from '@/components/molecules/triage/RedFlagAlert';
 import Logo from '@/components/atoms/brand/Logo';
+import { escalateChat } from '@/lib/rules/redFlags';
 import { URGENCY_META } from '@/lib/urgency';
-import { clearCheckinProgress } from '@/lib/storage';
+import { clearTriageSession, readTriageSession } from '@/lib/storage';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
+import { useChatBack } from '@/hooks/useChatBack';
+import { conversationWindow } from '@/lib/gemini/guard';
+import { persistChat, type ChatSync } from '@/lib/supabase/records';
+import type { ChatMessage as Message } from '@/types/session';
 import { useAuth } from '@/hooks/useAuth';
 import { authenticatedFetch } from '@/lib/supabase/authenticatedFetch';
 import { createDoctorLetter, type LetterRequestBody } from '@/lib/doctorLetter';
 import { BPJS_FACILITY_URL, BPJS_GUIDE_URL, BPJS_QUEUE_URL, getBpjsGuidance } from '@/lib/bpjs';
 import type { DoctorLetterData } from '@/types/letter';
 
-interface Message {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: string;
-}
-
 interface Props {
+  initialSync?: ChatSync;
+  history?: Message[];
   result: TriageResult;
   formData: SymptomPayload;
   onReset: () => void;
@@ -55,6 +56,17 @@ const SUGGESTED_QUESTIONS = [
   'Bagaimana agar tidak cemas dan overthinking?',
 ];
 
+function ResponseStatus() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 7000);
+    return () => clearTimeout(timer);
+  }, []);
+  return slow
+    ? <span className="block text-xs leading-5 text-slate-600">Balasan masih diproses. Kamu nggak perlu kirim ulang.</span>
+    : <><span className="sr-only">Menyiapkan balasan…</span><SkeletonLines /></>;
+}
+
 function UrgencyIcon({ level }: { level: UrgencyLevel }) {
   switch (level) {
     case 'darurat': return <ShieldAlert className="h-5 w-5 text-danger" />;
@@ -64,17 +76,33 @@ function UrgencyIcon({ level }: { level: UrgencyLevel }) {
   }
 }
 
-export default function InteractiveAiChat({ result, formData, sessionId, createdAt, onReset }: Props) {
+export default function InteractiveAiChat({ result: initial, formData, sessionId, createdAt, onReset, initialSync, history = [] }: Props) {
   const { user } = useAuth();
-  const clearProgress = () => { if (user) clearCheckinProgress(user.id); };
+  const router = useRouter();
+  const exitDialog = useRef<HTMLDialogElement>(null);
+  const leaveChat = useChatBack(sessionId, exitDialog);
+  const goToDashboard = () => leaveChat(() => router.replace('/dashboard'));
+  const askToLeave = () => exitDialog.current?.showModal();
+  const clearProgress = () => {
+    if (!user) return;
+    if (readTriageSession(user.id)?.id === sessionId) clearTriageSession(user.id);
+  };
+  const [sync, setSync] = useState<ChatSync | 'saving'>(initialSync ?? 'synced');
+  const revision = useRef(0);
+  const lastMessage = history.at(-1);
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  useUnsavedChanges(sync !== 'synced' || !!inputText.trim(), 'Ada pesan yang belum terkirim atau belum tersinkron. Tetap tinggalkan chat?');
+  function resetChat() {
+    if (window.confirm('Mulai pemeriksaan baru? Draf pemeriksaan lain dan pesan yang belum dikirim akan hilang. Riwayat tetap tersedia.')) leaveChat(onReset);
+  }
   const [hasResponseStarted, setHasResponseStarted] = useState(false);
-  const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(lastMessage?.role === 'user' ? lastMessage.content : null);
   const chatRequest = useRef<AbortController | null>(null);
   const followReply = useRef(true);
   useEffect(() => () => chatRequest.current?.abort(), []);
   const [isGeneratingLetter, setIsGeneratingLetter] = useState(false);
+  const [basicLetter, setBasicLetter] = useState(false);
   const [doctorLetter, setDoctorLetter] = useState<DoctorLetterData | null>(null);
   const [isLiveAI, setIsLiveAI] = useState<boolean | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'triase' | 'napas'>('triase');
@@ -82,7 +110,7 @@ export default function InteractiveAiChat({ result, formData, sessionId, created
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const meta = URGENCY_META[result.urgencyLevel] ?? URGENCY_META.pantau_di_rumah;
+
 
   // Beri tahu ShellLayout/FAB bahwa sesi tanya jawab AI sedang aktif,
   // supaya Navbar/Footer/BottomNav disembunyikan dan posisi FAB digeser.
@@ -111,9 +139,11 @@ export default function InteractiveAiChat({ result, formData, sessionId, created
   }, []);
 
   const [messages, setMessages] = useState<Message[]>(() => {
+    const result = escalateChat(initial, history);
+    const meta = URGENCY_META[result.urgencyLevel];
     const welcome = `Halo! Saya **Medivue AI Companion** 🌿
 
-Saya sudah menerima dan menganalisis keluhan **${formData.mainSymptom}** Anda (durasi: ${formData.duration || 'beberapa hari'}, intensitas: ${formData.severity || 'sedang'}).
+Saya sudah menerima dan menganalisis keluhan **${formData.mainSymptom}** Anda (durasi: ${formData.duration || 'belum dicatat'}, intensitas: ${formData.severity || 'belum dicatat'}).
 
 **Hasil Penilaian Awal:** Status Anda — **${meta.label}**.
 ${result.reasoning}
@@ -125,23 +155,35 @@ ${formData.bpjsPreference === 'ya' ? `**Panduan layanan BPJS Kesehatan untuk kel
 
 ${result.calmSupport?.message ? `💡 *${result.calmSupport.message}*` : ''}
 
-Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, klik **"Akhiri & Surat Dokter"** untuk mendapatkan lembar rangkuman resmi bagi dokter.`;
+Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan konsultasi, pilih **Akhiri & Buat Surat Dokter**, lalu **Simpan & Selesai**.`;
 
     return [
       {
         id: 'msg-init',
         role: 'assistant',
         content: welcome,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       },
+      ...history,
     ];
   });
+  const result = escalateChat(initial, messages);
+  const meta = URGENCY_META[result.urgencyLevel];
 
   useEffect(() => {
     if (messages.length > 1 && followReply.current) {
       messagesEndRef.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
     }
   }, [messages, isLoading, failedQuestion]);
+
+  const saveConversation = (conversation: Message[]) => {
+    if (!user) return;
+    const current = ++revision.current;
+    setSync('saving');
+    void persistChat(user.id, sessionId, conversation.slice(1)).then(status => {
+      if (current === revision.current) setSync(status);
+    });
+  };
 
   const handleSendMessage = async (textToSend?: string, retry = false) => {
     const text = (textToSend || inputText).trim();
@@ -152,26 +194,27 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
     setFailedQuestion(null);
 
     const userMsg: Message = {
-      id: `msg-${Date.now()}`,
+      id: crypto.randomUUID(),
       role: 'user',
       content: text,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
     const next = retry ? messages : [...messages, userMsg];
+    saveConversation(next);
     setMessages(next);
     if (!retry) setInputText('');
     setIsLoading(true);
     setHasResponseStarted(false);
 
-    const assistantId = `msg-${Date.now()}-ai`;
+    const assistantId = crypto.randomUUID();
     try {
       const res = await authenticatedFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
         body: JSON.stringify({
-          messages: next.filter((m) => m.id !== 'msg-init').slice(-13).map((m) => ({ role: m.role, content: m.content })),
+          messages: conversationWindow(next.filter((m) => m.id !== 'msg-init')).map((m) => ({ role: m.role, content: m.content })),
           triageContext: {
             mainSymptom: formData.mainSymptom,
             duration: formData.duration,
@@ -218,6 +261,9 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
         if (done) break;
       }
       if (!streamedText.trim()) throw new Error('Balasan kosong');
+      if (!controller.signal.aborted) {
+        saveConversation([...next, { id: assistantId, role: 'assistant', content: streamedText, timestamp }]);
+      }
     } catch {
       if (!controller.signal.aborted) {
         setMessages((prev) => prev.filter((message) => message.id !== assistantId));
@@ -231,10 +277,11 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
   };
 
   const handleEndChat = async () => {
-    if (isGeneratingLetter || isLoading) return;
+    if (isGeneratingLetter || isLoading || sync !== 'synced') return;
 
+    setBasicLetter(false);
     const requestBody: LetterRequestBody = {
-      messages: messages.map(({ role, content }) => ({ role, content })),
+      messages: conversationWindow(messages.filter(m => m.role === 'user'), 100).map(({ role, content }) => ({ role, content })),
       triageContext: {
         mainSymptom: formData.mainSymptom,
         duration: formData.duration,
@@ -259,12 +306,14 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestBody),
-        signal: AbortSignal.timeout(9_000),
+        signal: AbortSignal.timeout(26_000),
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.error || 'Gagal membuat surat');
+      setBasicLetter(res.headers.get('X-AI-Provider') !== 'gemini');
       setDoctorLetter(json.letter);
     } catch (error) {
+      setBasicLetter(true);
       console.warn('Ringkasan tambahan belum tersedia:', error);
       setDoctorLetter(createDoctorLetter(requestBody));
     } finally {
@@ -411,19 +460,18 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
 
         {/* Sidebar Header */}
         <div className="px-5 pt-5 pb-4 border-b border-slate-100">
-          <Link href="/dashboard" className="flex items-center gap-2 text-slate-500 hover:text-brand-500 transition text-xs mb-4">
+          <button type="button" aria-haspopup="dialog" onClick={askToLeave} className="flex items-center gap-2 text-slate-500 hover:text-brand-500 transition text-xs mb-4">
             <ArrowLeft className="h-3.5 w-3.5" />
             Kembali ke Dashboard
-          </Link>
+          </button>
           <div className="flex justify-center py-1">
-            <Link
-              href="/dashboard"
-              aria-label="Kembali ke dashboard"
+            <button type="button" aria-haspopup="dialog" onClick={askToLeave}
+              aria-label="Medivue — kembali ke dashboard"
               title="Kembali ke dashboard"
               className="inline-flex rounded-lg transition hover:opacity-80"
             >
               <Logo size="lg" />
-            </Link>
+            </button>
           </div>
         </div>
 
@@ -563,7 +611,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
           <button
             type="button"
             onClick={handleEndChat}
-            disabled={isGeneratingLetter || isLoading}
+            disabled={isGeneratingLetter || isLoading || sync !== 'synced'}
             className="w-full flex items-center justify-center gap-2 rounded-xl bg-brand-500 px-4 py-2.5 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50 transition shadow-sm"
           >
             {isGeneratingLetter ? (
@@ -574,7 +622,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
           </button>
           <button
             type="button"
-            onClick={onReset}
+            disabled={isLoading || sync !== 'synced'} onClick={resetChat}
             className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 transition"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -592,21 +640,17 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shrink-0">
           {/* Mobile: Back + brand */}
           <div className="flex items-center gap-3 min-w-0">
-            <Link
-              href="/dashboard"
-              onClick={clearProgress}
+            <button type="button" aria-haspopup="dialog" onClick={askToLeave}
               aria-label="Keluar dari chat, kembali ke dashboard"
               className="flex lg:hidden items-center justify-center h-8 w-8 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 transition shrink-0"
             >
               <ArrowLeft className="h-4 w-4" />
-            </Link>
+            </button>
 
-            <Link
-              href="/dashboard"
-              onClick={clearProgress}
+            <button type="button" aria-haspopup="dialog" onClick={askToLeave}
               aria-label="Medivue — kembali ke dashboard"
               title="Kembali ke dashboard"
-              className="flex items-center gap-2.5 min-w-0 rounded-lg transition hover:opacity-80"
+              className="flex items-center gap-2.5 min-w-0 rounded-lg text-left transition hover:opacity-80"
             >
               <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-brand-500 to-brand-700 text-white shadow-sm">
                 <Bot className="h-5 w-5" />
@@ -629,7 +673,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
                   </span>
                 </p>
               </div>
-            </Link>
+            </button>
           </div>
 
           {/* Right: actions */}
@@ -638,15 +682,15 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
             <button
               type="button"
               onClick={handleEndChat}
-              disabled={isGeneratingLetter || isLoading}
+              disabled={isGeneratingLetter || isLoading || sync !== 'synced'}
               className="flex items-center gap-1.5 rounded-xl bg-brand-500 px-3 py-2 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-50 transition"
             >
               {isGeneratingLetter
                 ? <Skeleton className="h-2.5 w-5" />
                 : <FileCheck2 className="h-3.5 w-3.5" />
               }
-              <span className="hidden sm:inline">Akhiri & Surat Dokter</span>
-              <span className="sm:hidden">Surat</span>
+              <span className="hidden sm:inline">Akhiri &amp; Buat Surat Dokter</span>
+              <span className="sm:hidden">Akhiri &amp; Surat</span>
             </button>
           </div>
         </div>
@@ -733,13 +777,11 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
                 className={`flex items-end gap-2.5 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
               >
                 {/* Avatar */}
-                <div
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white shadow-sm ${
-                    isUser ? 'bg-brand-500' : 'bg-slate-800'
-                  }`}
-                >
-                  {isUser ? <UserIcon className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-                </div>
+                {isUser ? <UserAvatar className="shadow-sm" /> : (
+                  <div className="grid size-8 shrink-0 place-items-center rounded-full bg-slate-800 text-white shadow-sm">
+                    <Bot className="h-4 w-4" />
+                  </div>
+                )}
 
                 {/* Bubble */}
                 <div
@@ -779,8 +821,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
                 <Bot className="h-4 w-4" />
               </div>
               <div role="status" className="w-56 max-w-[72%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 text-slate-300 shadow-xs">
-                <span className="sr-only">Menyiapkan balasan…</span>
-                <SkeletonLines />
+                <ResponseStatus />
               </div>
             </div>
           )}
@@ -794,6 +835,13 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
           <div ref={messagesEndRef} />
         </div>
 
+        {sync !== 'synced' && (
+          <div role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-sm text-amber-950">
+            {sync === 'saving' ? 'Menyinkronkan chat…' : sync === 'local' ? 'Chat baru tersimpan di perangkat ini.' :
+              sync === 'conflict' ? 'Ada versi chat yang berbeda. Salin pesan penting lalu buka ulang dari Riwayat.' : 'Chat belum tersimpan. Jangan tutup halaman ini.'}
+            {sync !== 'saving' && <button disabled={isLoading} className="ml-2 font-semibold underline" onClick={() => saveConversation(messages)}>Coba sinkronkan</button>}
+          </div>
+        )}
         {/* ── Quick Chips ── */}
         <div className="border-t border-slate-200 bg-white px-4 py-2 overflow-x-auto shrink-0">
           <div className="flex items-center gap-2 whitespace-nowrap">
@@ -823,6 +871,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
           <div className="flex items-center gap-2">
             <input
               ref={inputRef}
+              maxLength={4000}
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
@@ -844,7 +893,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
             <span>{isLoading ? 'Kamu bisa mengetik pertanyaan berikutnya.' : <>Tekan <strong>Enter</strong> untuk kirim</>}</span>
             <button
               type="button"
-              onClick={onReset}
+              disabled={isLoading || sync !== 'synced'} onClick={resetChat}
               className="hover:text-slate-600 transition flex items-center gap-1"
             >
               <RotateCcw className="h-3 w-3" />
@@ -855,6 +904,27 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
       </div>
 
       {/* Doctor Letter Modal */}
+      <dialog ref={exitDialog} aria-labelledby="leave-title" aria-describedby="leave-description"
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-3xl bg-white p-6 text-[#1b365d] shadow-xl backdrop:bg-slate-950/45 backdrop:backdrop-blur-sm">
+        <span className="mb-4 grid size-11 place-items-center rounded-2xl bg-blue-50 text-brand-700">
+          <ArrowLeft aria-hidden="true" size={22} />
+        </span>
+        <h2 id="leave-title" className="text-xl font-semibold">Yakin mau keluar dari chat?</h2>
+        <div id="leave-description" className="mt-2 space-y-2 text-sm leading-6 text-slate-600">
+          <p>{sync === 'synced'
+            ? 'Chat ini belum diakhiri. Kamu bisa melanjutkannya nanti dari Riwayat.'
+            : 'Chat belum tersinkron sepenuhnya. Pesan terbaru mungkin belum muncul di Riwayat.'}</p>
+          {isLoading && <p>Balasan yang sedang diproses akan dibatalkan.</p>}
+          {inputText.trim() && <p className="font-medium text-amber-800">Pesan yang belum dikirim akan hilang.</p>}
+        </div>
+        <div className="mt-6 flex flex-col gap-3 text-sm font-semibold sm:flex-row">
+          <button type="button" className="min-h-11 flex-1 rounded-xl bg-[#1b365d] px-3 text-white hover:bg-brand-700"
+            onClick={() => exitDialog.current?.close()}>Tetap di chat</button>
+          <button type="button" className="min-h-11 flex-1 rounded-xl border border-brand-200 px-3 hover:bg-blue-50"
+            onClick={goToDashboard}>Ke dashboard</button>
+        </div>
+      </dialog>
+
       {isGeneratingLetter && (
         <div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm">
           <div className="w-full max-w-3xl space-y-6 rounded-2xl border border-slate-200 bg-white p-6 text-slate-300 shadow-xl sm:p-8">
@@ -867,6 +937,8 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
       )}
       {doctorLetter && (
         <DoctorLetterModal
+          fromChat
+          basicLetter={basicLetter}
           letter={doctorLetter}
           healthSession={{
             id: sessionId, createdAt, symptomName: formData.mainSymptom, duration: formData.duration,
@@ -874,7 +946,7 @@ Silakan tanyakan apa saja yang masih membuat Anda khawatir. Setelah selesai, kli
             formData, result,
           }}
           onClose={() => setDoctorLetter(null)}
-          onFinish={clearProgress}
+          onFinish={() => { clearProgress(); goToDashboard(); }}
         />
       )}
     </div>

@@ -9,6 +9,7 @@ export interface AuthContextType {
   session: Session | null;
   profile: UserProfile | null;
   isLoading: boolean;
+  expired: boolean;
   signIn: (email: string, pass: string) => Promise<{ error: Error | null; retryAfterSeconds?: number }>;
   signUp: (email: string, pass: string, redirectPath?: string) => Promise<{
     error: Error | null;
@@ -19,7 +20,7 @@ export interface AuthContextType {
   resetPassword: (email: string) => Promise<{ error: Error | null }>;
   updatePassword: (password: string) => Promise<{ error: Error | null }>;
   updateDisplayName: (displayName: string) => Promise<{ error: Error | null }>;
-  signOut: () => Promise<void>;
+  signOut: (allowDiscard?: boolean) => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
 
@@ -28,6 +29,7 @@ export const AuthContext = createContext<AuthContextType>({
   session: null,
   profile: null,
   isLoading: true,
+  expired: false,
   signIn: async () => ({ error: null }),
   signUp: async () => ({ error: null, session: null, user: null }),
   signInWithGoogle: async () => ({ error: null }),

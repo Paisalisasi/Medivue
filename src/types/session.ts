@@ -1,5 +1,12 @@
 import type { UrgencyLevel, SymptomPayload, TriageResult } from './triage';
 
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: string;
+}
+
 export interface SessionHistoryItem {
   id: string;
   symptomName: string;
@@ -13,4 +20,8 @@ export interface SessionHistoryItem {
   };
   formData?: SymptomPayload;
   result?: TriageResult;
+  chat?: ChatMessage[];
+  chatSync?: import('@/lib/supabase/records').ChatSync;
+  localConflict?: ChatMessage[];
+  chatClosed?: boolean;
 }
