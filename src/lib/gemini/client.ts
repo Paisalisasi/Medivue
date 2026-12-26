@@ -4,11 +4,16 @@ import { GoogleGenAI } from '@google/genai';
  * Inisialisasi Google GenAI SDK (Server-Side Only)
  * API Key diambil dari environment variable GEMINI_API_KEY
  */
-const apiKey = process.env.GEMINI_API_KEY || '';
+export function normalizeGeminiKey(value = '') {
+  // Handle a quoted value or a whole line pasted from .env.
+  const key = value.trim().replace(/^GEMINI_API_KEY\s*=\s*/, '');
+  return key.replace(/^(['"])(.*)\1$/, '$2').trim();
+}
 
 export const getGeminiClient = () => {
-  if (!apiKey) {
-    console.warn('⚠️ GEMINI_API_KEY belum diset di .env.local');
+  const apiKey = normalizeGeminiKey(process.env.GEMINI_API_KEY);
+  if (!apiKey || apiKey === 'your_gemini_api_key_here' || /\s/.test(apiKey)) {
+    throw new Error('Invalid Gemini configuration');
   }
 
   return new GoogleGenAI({

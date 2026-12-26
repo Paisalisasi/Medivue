@@ -100,9 +100,17 @@ export async function withModelFallback<T>(
       return value;
     } catch (error) {
       if (signal.aborted) throw signal.reason;
-      if (!isRetryableModelError(error)) throw error;
-      lastError = error;
       const status = statusOf(error);
+      if (!isRetryableModelError(error)) {
+        // Never log raw provider messages, credentials or user input.
+        if (status) {
+          const message = error instanceof Error ? error.message : '';
+          const reasons = message.match(/\b(API_KEY_INVALID|API_KEY_EXPIRED|API_KEY_SERVICE_BLOCKED|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED|SERVICE_DISABLED|BILLING_DISABLED|PERMISSION_DENIED|UNAUTHENTICATED|INVALID_ARGUMENT|FAILED_PRECONDITION)\b/g);
+          console.warn('Gemini request rejected', {status, reason: reasons?.at(-1) ?? 'unknown'});
+        }
+        throw error;
+      }
+      lastError = error;
       const limited = status === 429 || status === 404;
       // Prefer the model that actually returned data over a timed-out peer.
       if (error instanceof IncompleteModelResponse) {
