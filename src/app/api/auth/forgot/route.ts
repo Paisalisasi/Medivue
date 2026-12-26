@@ -34,7 +34,7 @@ export async function POST(request: Request) {
   const config = getSupabaseAuthConfig();
   if (!config) {
     return NextResponse.json(
-      { error: 'Konfigurasi autentikasi belum lengkap.' },
+      { error: 'Layanan akun sedang tidak tersedia. Coba lagi nanti.' },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }

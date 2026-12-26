@@ -1,277 +1,168 @@
 'use client';
 
-import Link from 'next/link';
 import Image from 'next/image';
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowRight,
-  CalendarCheck,
-  BookHeart,
-  ClipboardList,
-  Send,
-  Check,
-  ChevronDown,
-  FileCheck2,
-  HeartPulse,
-  Home,
-  MessageCircleHeart,
-  ShieldAlert,
-  Sparkles,
-} from 'lucide-react';
-import { useAuth } from '@/hooks/useAuth';
-import { URGENCY_META, URGENCY_ORDER } from '@/lib/urgency';
-import type { UrgencyLevel } from '@/types/triage';
+import Link from 'next/link';
+import { useState } from 'react';
+import { ArrowRight, ArrowDown, BookOpen, Check, ChevronDown, ChevronRight, FileText, HeartPulse, History, MessageCircle, ShieldCheck } from 'lucide-react';
+import { PSC_INFO_URL, URGENCY_META, URGENCY_ORDER } from '@/lib/urgency';
 
-const STEPS = [
-  {
-    number: '01',
-    title: 'Ceritakan yang kamu rasakan',
-    text: 'Jawab enam pertanyaan singkat tentang keluhan, kecemasan, dan pilihan akses layanan kesehatanmu.',
-    icon: MessageCircleHeart,
-  },
-  {
-    number: '02',
-    title: 'Lihat tingkat urgensinya',
-    text: 'Medivue memeriksa tanda bahaya lebih dulu, lalu membantu memetakan apakah kamu perlu ke IGD, dokter, atau istirahat di rumah.',
-    icon: Sparkles,
-  },
-  {
-    number: '03',
-    title: 'Ambil langkah berikutnya',
-    text: 'Dapatkan saran praktis, latihan napas, dan ringkasan siap bawa ke dokter saat kamu berkonsultasi.',
-    icon: FileCheck2,
-  },
+const start = '/auth?redirect=/checkin';
+const wrap = 'mx-auto w-full max-w-6xl px-5 sm:px-8';
+const split = wrap + ' grid scroll-mt-24 items-start gap-6 py-12 md:grid-cols-[.8fr_1.2fr] md:gap-16 md:py-20';
+const heading = 'text-balance text-3xl font-semibold tracking-[-.035em] sm:text-4xl';
+const eyebrow = 'mb-3 text-xs font-bold uppercase tracking-[.15em] text-teal-800';
+const steps = [
+  ['Ceritakan keluhan', 'Jawab enam pertanyaan singkat, mulai dari gejala utama hingga akses BPJS.'],
+  ['Lihat tingkat urgensi', 'Baca hasil awal dan tanyakan hal yang masih membingungkan lewat chat.'],
+  ['Siapkan langkah berikutnya', 'Catat perkembanganmu atau bawa ringkasan saat bertemu dokter.'],
+];
+const questions = [
+  ['Apakah saya perlu akun untuk cek gejala?', 'Ya. Pilih “Mulai cek gejala”, lalu masuk atau daftar. Kalau ingin mencoba dulu, kamu bisa memilih jawaban di contoh chat tanpa membuat akun.'],
+  ['Apa arti hasil cek gejala saya?', 'Hasilnya membantu kamu memahami seberapa cepat kamu perlu mencari bantuan. Hasil ini bisa keliru dan tidak menggantikan pemeriksaan dokter.'],
+  ['Kalau saya keluar dari chat, bisa lanjut lagi?', 'Bisa, selama chat belum kamu akhiri. Buka Riwayat, pilih hasil cek gejala yang sesuai, lalu tekan “Lanjutkan chat”.'],
+  ['Bagaimana cara menyimpan ringkasan untuk dokter?', 'Di akhir chat, pilih “Akhiri & Buat Surat Dokter”, lalu “Simpan & Selesai”. Kamu bisa membukanya lagi di menu Surat dokter. Isinya ringkasan keluhan, bukan surat keterangan resmi dari dokter.'],
+  ['Bisakah saya menghapus catatan atau hasil cek gejala?', 'Bisa. Buka Catatan harian atau Riwayat, pilih catatan atau hasil yang ingin kamu hapus, lalu tekan “Hapus” dan konfirmasi.'],
+  ['Apa yang harus saya lakukan dalam keadaan darurat?', 'Jangan menunggu hasil aplikasi. Segera ke IGD terdekat atau hubungi 119.'],
 ];
 
-const LEVEL_ICONS: Record<UrgencyLevel, typeof HeartPulse> = {
-  darurat: ShieldAlert,
-  segera: AlertTriangle,
-  terjadwal: CalendarCheck,
-  pantau_di_rumah: Home,
-};
+function Demo({items, prompt}: {items: string[], prompt: (value: string) => string}) {
+  const [choice, setChoice] = useState('');
+  return <>
+    <div className="flex flex-wrap gap-2">{items.map(value =>
+      <button key={value} aria-pressed={choice === value} onClick={() => setChoice(value)}
+        className="min-h-11 rounded-full border border-[#91b7c8] px-3 text-sm font-medium hover:bg-brand-50 aria-pressed:border-teal-700 aria-pressed:bg-teal-50 aria-pressed:text-teal-900">
+        {choice === value && <Check className="mr-1 inline" size={15}/>}{value}
+      </button>)}</div>
+    <p aria-live="polite" className="mt-4 text-sm leading-6 text-slate-600">{choice ? prompt(choice) : 'Coba pilih jawaban di atas. Contoh ini tidak disimpan.'}</p>
+  </>;
+}
 
-const FAQS = [
-  {
-    q: 'Apakah Medivue memberi diagnosis?',
-    a: 'Tidak. Medivue membantu memahami tingkat urgensi dan langkah awal. Hasilnya bukan diagnosis resmi dan tetap perlu dikonfirmasi tenaga medis.',
-  },
-  {
-    q: 'Apakah harus punya akun?',
-    a: 'Ya. Masuk atau buat akun Medivue terlebih dahulu untuk mulai cek gejala dan mengakses riwayat pengecekanmu.',
-  },
-  {
-    q: 'Di mana data saya disimpan?',
-    a: 'Riwayat pengecekan dan surat dokter saat ini tersimpan di browser perangkatmu. Kamu bisa menghapusnya dengan membersihkan data browser.',
-  },
-  {
-    q: 'Bagaimana kalau gejalanya terasa darurat?',
-    a: 'Jangan menunggu hasil aplikasi. Segera ke IGD terdekat atau hubungi 119. Medivue akan menampilkan peringatan darurat jika mendeteksi tanda bahaya.',
-  },
+function ChatPreview() {
+  return <div className="relative mx-auto w-full max-w-[450px] rounded-[28px] border border-white bg-white/90 p-5 shadow-[0_24px_65px_-20px_#22577555] backdrop-blur-sm sm:p-7">
+    <Image src="/dashboard-medivue.png" width={140} height={140} alt="" className="absolute -right-2 -top-10 w-20 sm:-right-5 sm:-top-14 sm:w-36" />
+    <div className="mb-5 flex items-center gap-2 border-b border-slate-200 pb-4 font-semibold">
+      <MessageCircle size={20} className="text-teal-700"/>Contoh chat
+    </div>
+    <p className="ml-auto w-fit rounded-2xl rounded-br-sm bg-[#274e7d] px-4 py-3 text-white">Kepalaku terasa sakit.</p>
+    <p className="my-4 w-fit max-w-[94%] rounded-2xl rounded-bl-sm bg-[#ebf4f6] px-4 py-3">Sejak kapan kamu merasakan sakit kepala ini?</p>
+    <Demo items={['Baru tadi pagi', 'Sejak kemarin']} prompt={value => value + '. Seberapa besar sakit kepala ini mengganggu aktivitasmu?'}/>
+  </div>;
+}
+
+const features = [
+  { name: 'Cek gejala', icon: HeartPulse, text: 'Pilih keluhan utama dan jawab pertanyaan singkat untuk memahami tingkat urgensi.' },
+  { name: 'Catatan harian', icon: BookOpen, text: 'Pantau perubahan keluhan, durasi tidur, dan kebiasaan minum dari hari ke hari.' },
+  { name: 'Riwayat', icon: History, text: 'Buka kembali hasil sebelumnya atau lanjutkan chat yang belum selesai.' },
+  { name: 'Surat dokter', icon: FileText, text: 'Akhiri chat untuk menyusun ringkasan keluhan yang bisa dicetak atau disimpan sebagai PDF.' },
 ];
+
+function Features() {
+  const [index, setIndex] = useState(0);
+  const current = features[index];
+  return <section id="fitur" className="scroll-mt-20 bg-[#edf7f6]">
+    <div className={wrap + ' grid items-center gap-7 py-12 md:grid-cols-[.85fr_1.15fr] md:gap-14 md:py-20'}>
+      <div>
+        <p className={eyebrow}>Fitur Medivue</p>
+        <h2 className={heading}>Dari keluhan pertama sampai konsultasi.</h2>
+        <div role="group" aria-label="Pilih contoh fitur" className="mt-6 grid grid-cols-2 gap-2 md:grid-cols-1">
+          {features.map(({ name, icon: Icon }, i) => <button key={name} aria-pressed={index === i} aria-controls="contoh" onClick={() => setIndex(i)}
+            className="flex min-h-12 items-center gap-2 rounded-xl border border-[#cadedd] px-2 text-left text-sm font-medium hover:bg-white/60 aria-pressed:border-[#1b365d] aria-pressed:bg-[#1b365d] aria-pressed:text-white sm:gap-3 sm:px-4 sm:text-base md:border-transparent">
+            <Icon className="size-5 shrink-0"/>{name}<ChevronRight className="ml-auto hidden size-4 md:block"/>
+          </button>)}
+        </div>
+      </div>
+      <div id="contoh" className="rounded-3xl border border-[#d2e6e4] bg-white p-5 shadow-[0_16px_36px_-22px_#24576b42] sm:p-9 md:min-h-[350px]">
+        <div aria-live="polite">
+          <div className="mb-3 flex items-center justify-between"><h3 className="text-xl font-semibold">{current.name}</h3><span className="text-xs text-slate-600">Data contoh</span></div>
+          <p className="mb-5 leading-6 text-slate-600">{current.text}</p>
+        </div>
+        {index === 0 && <>
+          <p className="mb-3 font-semibold">Apa yang paling terasa?</p>
+          <Demo items={['Sakit kepala', 'Batuk', 'Mual']} prompt={value => 'Sejak kapan kamu mengalami ' + value.toLowerCase() + '?'}/>
+        </>}
+        {index === 1 && <><p className="font-medium">Tingkat keluhan · 7 hari</p>
+          <div className="mt-3 flex justify-between gap-1">{[2,3,4,3,2,1,2].map((value,i) =>
+            <div key={i} className="flex flex-1 flex-col items-center justify-end gap-1 text-xs">
+              {value}<span className="w-full max-w-7 rounded-t-md bg-teal-600" style={{height:value*14}}/>{['Sen','Sel','Rab','Kam','Jum','Sab','Min'][i]}
+            </div>)}</div></>}
+        {index === 2 && <ul>{[['Sakit kepala','Chat belum selesai'],['Batuk','Selesai']].map(([name,status]) =>
+          <li key={name} className="flex flex-wrap justify-between gap-2 border-t border-slate-200 py-4 text-sm"><strong>{name}</strong><span className="text-teal-800">{status}</span></li>)}</ul>}
+        {index === 3 && <div className="border-l-4 border-teal-600 bg-slate-50 p-4 text-sm leading-6">
+          <strong className="mb-2 block">Ringkasan keluhan</strong>
+          <p>Sakit kepala sejak kemarin, disertai mual.</p><p>Aktivitas sehari-hari cukup terganggu.</p>
+        </div>}
+      </div>
+    </div>
+  </section>;
+}
 
 export default function HomePage() {
-  const { user } = useAuth();
-  const primaryHref = user ? '/checkin' : '/auth?redirect=/checkin';
-
-  return (
-    <div className="overflow-hidden bg-[#f1faf6] text-slate-900">
-      {/* ============================= HERO (Slide 1) ============================= */}
-      <section className="relative flex min-h-[680px] flex-col overflow-hidden bg-[#e1f4f4] lg:min-h-[min(816px,100svh)]">
-        <Image
-          src="/hero-medivue-figma.png"
-          alt=""
-          aria-hidden="true"
-          fill
-          priority
-          sizes="100vw"
-          className="object-cover object-center"
-        />
-        <div className="relative mx-auto grid w-full max-w-7xl flex-1 items-center gap-8 px-5 pb-16 pt-28 sm:px-8 lg:grid-cols-[1.1fr_.9fr] lg:gap-16 lg:px-16 lg:pb-24 lg:pt-28">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-brand-700/10 bg-[#e1f4f4]/90 px-3.5 py-2 text-xs font-semibold text-brand-700">
-              <span className="h-2 w-2 rounded-full bg-brand-500" />
-              Pendamping triase kesehatan, bukan pengganti dokter
-            </div>
-
-            <h1 className="mt-6 max-w-2xl text-4xl font-semibold leading-[1.06] tracking-[-0.045em] text-[#1b365d] sm:text-5xl lg:text-[3.65rem]">
-              Bingung harus ke IGD, dokter, atau{' '}
-              <span className="text-[#005b96]">istirahat di rumah?</span>
-            </h1>
-
-            <p className="mt-5 max-w-xl text-base leading-7 text-slate-700/80 sm:text-lg">
-              Medivue membantumu memetakan tingkat urgensi keluhan dengan bahasa yang menenangkan —
-              tanpa menebak-nebak penyakit dari internet.
-            </p>
-
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-              <Link
-                href={primaryHref}
-                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-[#1b365d] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-brand-500/20 transition hover:bg-brand-700"
-              >
-                Mulai cek gejala
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-              <a
-                href="#cara-kerja"
-                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-brand-700/10 bg-[#a9dce0]/90 px-5 py-3 text-sm font-semibold text-brand-700 transition hover:bg-white"
-              >
-                Lihat cara kerjanya <ArrowDown className="h-4 w-4" />
-              </a>
-            </div>
-            {!user && (
-              <p className="mt-3 text-xs text-slate-600">Masuk atau daftar untuk mulai cek gejala.</p>
-            )}
+  return <div className="bg-white text-[#18365d] [&_button]:cursor-pointer">
+    <title>Medivue | Cek gejala dan pahami tingkat urgensi</title>
+    <section className="relative isolate overflow-hidden">
+      <Image src="/hero-medivue-figma.png" alt="" fill preload sizes="100vw" className="-z-10 object-cover"/>
+      <div className={wrap + ' grid items-center gap-16 pb-16 pt-28 sm:pt-36 lg:min-h-[min(760px,96svh)] lg:grid-cols-[1.12fr_1fr] lg:pb-28 lg:pt-44'}>
+        <div>
+          <p className="mb-5 flex items-center gap-2 text-sm font-semibold text-teal-800"><HeartPulse size={21}/>Pendamping kesehatan berbasis AI</p>
+          <h1 className="text-balance text-[clamp(2.1rem,4.35vw,3.85rem)] font-semibold leading-[1.09] tracking-[-.05em]">Bingung harus ke IGD, dokter, atau <span className="text-[#087875]">istirahat di rumah?</span></h1>
+          <p className="mt-5 max-w-lg text-pretty leading-7 text-slate-700 sm:text-lg">Jawab enam pertanyaan singkat. Medivue membantu memahami seberapa mendesak keluhanmu dan apa yang bisa kamu lakukan selanjutnya.</p>
+          <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <Link href={start} className="inline-flex min-h-13 items-center justify-center gap-3 rounded-full bg-[#193963] px-6 font-semibold text-white transition hover:bg-[#285687] max-sm:w-full">Mulai cek gejala <ArrowRight size={19}/></Link>
+            <a href="#cara-kerja" className="inline-flex min-h-11 items-center justify-center gap-2 font-semibold hover:underline max-sm:w-full">Lihat cara kerja <ArrowDown size={17}/></a>
           </div>
-
-          {/* Preview Hasil Card */}
-          <div className="relative mx-auto w-full max-w-md lg:ml-auto">
-             <div className="relative rounded-[1.5rem] border border-white/60 bg-[#e1f4f4]/95 p-6 shadow-[0_12px_36px_rgba(27,54,93,.19)] backdrop-blur-sm sm:p-7">
-               <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-4">
-                  <div>
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-brand-500">Contoh Hasil</p>
-                    <h2 className="mt-1 text-lg font-semibold text-brand-700">Sakit kepala & badan pegal</h2>
-                  </div>
-                  <span className="shrink-0 rounded-full bg-surface px-3 py-1 text-[11px] font-bold text-brand-700">
-                    Pantau di rumah
-                  </span>
-               </div>
-               <div className="mt-4 space-y-2 text-sm text-slate-600">
-                  <div className="flex items-center gap-2"><Check className="h-4 w-4 text-brand-500" /> Istirahat cukup</div>
-                  <div className="flex items-center gap-2"><Check className="h-4 w-4 text-brand-500" /> Pantau suhu tubuh</div>
-               </div>
-             </div>
-          </div>
+          <p className="mt-2 text-sm text-slate-600 max-sm:text-center">Perlu akun · Hasil awal bukan diagnosis medis.</p>
         </div>
-      </section>
-
-      {/* ============================ CARA KERJA (Slide 3) ============================ */}
-      <section id="cara-kerja" className="bg-[#f1faf6] scroll-mt-16">
-        <div className="mx-auto max-w-7xl px-5 py-16 text-center sm:px-8 sm:py-24">
-          <p className="text-xs font-bold uppercase tracking-widest text-brand-500">Alurnya Sederhana</p>
-          <h2 className="mt-3 text-3xl font-semibold text-brand-700 sm:text-4xl mb-12">Dari bingung jadi tahu mau ngapain.</h2>
-
-          <div className="grid gap-5 sm:grid-cols-3 lg:gap-12">
-            {STEPS.map(({ number, title, text, icon: Icon }) => (
-              <div
-                key={number}
-                className="rounded-3xl border border-[#d8e9e9] bg-white p-8 shadow-[0_8px_24px_rgba(27,54,93,.10)] sm:p-10"
-              >
-                <span className="text-2xl font-bold text-brand-700/20 block mb-2 sm:text-4xl sm:mb-4">{number}</span>
-                <Icon className="mx-auto mb-5 h-12 w-12 text-[#1b365d] sm:h-16 sm:w-16 sm:mb-7" />
-                <h3 className="text-sm font-semibold text-brand-700 mb-1.5 sm:text-xl sm:mb-3">{title}</h3>
-                <p className="text-xs text-slate-600 sm:text-sm">{text}</p>
-              </div>
-            ))}
-          </div>
-
-        </div>
-      </section>
-
-      <section id="fitur" className="scroll-mt-24 bg-[#f1faf6]">
-        <div className="mx-auto max-w-7xl px-5 pb-16 sm:px-8 sm:pb-24">
-          <div className="mb-8 max-w-3xl">
-            <h2 className="text-3xl font-semibold tracking-tight text-[#1b365d] sm:text-4xl">Lebih dari sekadar gejala.</h2>
-            <p className="mt-3 text-base leading-7 text-slate-600">Pahami situasi, susun prioritas, dan persiapkan langkah berikutnya dengan tenang.</p>
-          </div>
-          <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
-            <article className="rounded-3xl border border-[#d8e9e9] bg-white p-6 sm:p-8">
-              <h3 className="text-xl font-semibold text-[#1b365d]">Cek gejala interaktif</h3>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Ceritakan keluhanmu melalui dialog terarah yang santai.</p>
-              <div className="mt-6 rounded-2xl border border-[#d8e9e9] bg-[#f1faf6] p-4">
-                <p className="mb-3 flex items-center gap-2 text-sm font-medium text-[#1b365d]"><MessageCircleHeart className="h-4 w-4" /> Pilih gejala atau ketik sendiri</p>
-                <div className="flex flex-wrap gap-2">
-                  {['Sakit kepala', 'Demam', 'Batuk & pilek', 'Pusing', 'Sesak napas'].map((symptom) => (
-                    <span key={symptom} className="rounded-lg border border-[#c8dedd] bg-white px-3 py-2 text-xs text-slate-600">{symptom}</span>
-                  ))}
-                </div>
-                <Link href={primaryHref} className="mt-4 flex min-h-11 items-center justify-between gap-3 rounded-lg border border-[#c8dedd] bg-white px-3 text-sm text-slate-600 transition hover:border-brand-500">
-                  Ceritakan keluhanmu <Send className="h-4 w-4 shrink-0 text-[#1b365d]" />
-                </Link>
-              </div>
-            </article>
-            <article className="rounded-3xl border border-[#d8e9e9] bg-white p-6 sm:p-8">
-              <h3 className="text-xl font-semibold text-[#1b365d]">Panduan tingkat urgensi</h3>
-              <p className="mt-2 text-sm leading-6 text-slate-600">Lihat kapan perlu mencari pertolongan dan kapan bisa memantau kondisi.</p>
-              <div className="mt-6 space-y-2.5">
-                {URGENCY_ORDER.map((level) => {
-                  const meta = URGENCY_META[level];
-                  return (
-                    <div key={level} className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-3 text-sm ${meta.bgColor} ${meta.borderColor}`}>
-                      <span className="flex items-center gap-2 font-medium text-slate-800"><span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dotClass}`} />{meta.shortLabel}</span>
-                      <span className="text-xs text-slate-600">{meta.timeframe}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </article>
-          </div>
-          <div className="mt-5 grid gap-5 sm:grid-cols-3">
-            {[
-              { Icon: ClipboardList, title: 'Rekomendasi langkah', description: 'Dapatkan panduan tindakan yang jelas berdasarkan keluhanmu.' },
-              { Icon: BookHeart, title: 'Catatan kesehatan', description: 'Pantau perkembangan gejala melalui diary harian.' },
-              { Icon: FileCheck2, title: 'Persiapan konsultasi', description: 'Rangkum keluhan dan pertanyaan sebelum bertemu dokter.' },
-            ].map(({ Icon, title, description }) => (
-              <article key={title} className="rounded-2xl border border-[#d8e9e9] bg-white p-6">
-                <span className="mb-4 inline-flex rounded-xl bg-[#e1f4f4] p-3 text-[#1b365d]"><Icon className="h-5 w-5" /></span>
-                <h3 className="font-semibold text-[#1b365d]">{title}</h3>
-                <p className="mt-2 text-sm leading-6 text-slate-600">{description}</p>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-      {/* ======================== TINGKAT URGENSI (Slide 2) ======================== */}
-      <section id="tingkat-urgensi" className="bg-[#f1faf6] scroll-mt-16">
-        <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
-          <div className="text-center max-w-2xl mx-auto mb-12">
-            <p className="text-xs font-bold uppercase tracking-widest text-brand-500">Empat Tingkat Urgensi</p>
-            <h2 className="mt-3 text-3xl font-semibold text-brand-700 sm:text-4xl">Satu hasil yang jelas.</h2>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            {URGENCY_ORDER.map((level) => {
-              const meta = URGENCY_META[level];
-              const Icon = LEVEL_ICONS[level];
-              return (
-                <div key={level} className="rounded-3xl border border-[#d8e9e9] bg-white p-5 shadow-[0_6px_20px_rgba(27,54,93,.10)] sm:p-7">
-                  <div className={`inline-flex p-2.5 rounded-xl bg-[#e1f4f4] mb-3 sm:p-3 sm:mb-4 ${meta.level === 'darurat' ? 'text-danger' : 'text-brand-500'}`}>
-                    <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
-                  </div>
-                  <h3 className="text-base font-bold text-brand-700 sm:text-lg">{meta.label}</h3>
-                  <p className="mt-1.5 text-xs text-slate-600 leading-relaxed sm:mt-2 sm:text-sm">{meta.description}</p>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      <section id="faq" className="bg-white scroll-mt-16">
-        <div className="mx-auto max-w-3xl px-5 py-16 sm:px-8 sm:py-20">
-          <h2 className="mb-8 text-center text-3xl font-semibold text-brand-700">Pertanyaan umum</h2>
-          <div className="divide-y divide-line rounded-2xl border border-line bg-white">
-            {FAQS.map(({ q, a }) => (
-              <details key={q} className="group px-5 py-4 sm:px-6">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm font-semibold text-brand-700 [&::-webkit-details-marker]:hidden">
-                  {q}
-                  <ChevronDown className="h-4 w-4 shrink-0 transition group-open:rotate-180" />
-                </summary>
-                <p className="mt-3 text-sm leading-6 text-slate-600">{a}</p>
-              </details>
-            ))}
-          </div>
-        </div>
-      </section>
-      <section className="bg-[#1b365d] px-5 py-16 text-center text-white sm:py-24">
-        <div className="mx-auto max-w-2xl">
-          <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">Kamu tidak harus menghadapi kebingungan kesehatan sendirian.</h2>
-          <p className="mx-auto mt-4 max-w-lg text-sm leading-6 text-white/80 sm:text-base">Mulai dengan memahami apa yang kamu rasakan hari ini dan temukan langkah berikutnya bersama Medivue.</p>
-          <Link href={primaryHref} className="mt-8 inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-white px-7 py-3 text-sm font-semibold text-[#1b365d] transition hover:bg-[#e1f4f4]">
-            Mulai cek gejala <ArrowRight className="h-4 w-4" />
-          </Link>
-        </div>
-      </section>
-    </div>
-  );
+        <ChatPreview/>
+      </div>
+    </section>
+    <section id="cara-kerja" className={wrap + ' scroll-mt-20 py-12 sm:py-20'}>
+      <p className={eyebrow}>Cara kerja</p>
+      <h2 className={heading}>Tiga langkah untuk mulai.</h2>
+      <ol className="mt-8 grid gap-6 md:grid-cols-3 md:gap-0">
+        {steps.map(([title,text],i) => <li key={title} className="relative flex gap-4 md:block md:pr-8">
+          {i<2 && <span aria-hidden className="absolute left-5 top-11 h-[calc(100%-1.5rem)] border-l border-dashed border-teal-600/50 md:left-12 md:top-5 md:h-0 md:w-[calc(100%-3.5rem)] md:border-t"/>}
+          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[#dbf4ed] font-bold text-teal-800">0{i+1}</span>
+          <div><h3 className="mb-2 text-lg font-semibold md:mt-4">{title}</h3><p className="leading-6 text-slate-600">{text}</p></div>
+        </li>)}
+      </ol>
+    </section>
+    <Features/>
+    <section id="tingkat-urgensi" className={split}>
+      <div>
+        <p className={eyebrow}>Empat tingkat urgensi</p>
+        <h2 className={heading}>Kapan perlu mencari bantuan?</h2>
+        <p className="mt-4 leading-7 text-slate-600">Jika kondisinya darurat, jangan menunggu hasil aplikasi.</p>
+        <a href={PSC_INFO_URL} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 font-semibold underline underline-offset-4">Info layanan 119 <ArrowRight size={16} className="-rotate-45"/></a>
+      </div>
+      <ul className="divide-y divide-slate-200">{URGENCY_ORDER.map(level => {
+        const meta = URGENCY_META[level];
+        return <li key={level} className="flex gap-4 py-4 first:pt-0">
+          <span className={'mt-2 size-3 shrink-0 rounded-full ' + meta.dotClass}/>
+          <div><h3 className="font-semibold">{meta.label}</h3><p className="mt-1 leading-6 text-slate-600">{meta.description}</p></div>
+        </li>;
+      })}</ul>
+    </section>
+    <section className="bg-[#eff5fc]">
+      <div className={wrap + ' flex flex-wrap items-center gap-4 py-8 md:flex-nowrap md:gap-7'}>
+        <ShieldCheck size={44} className="shrink-0 text-brand-700"/>
+        <div className="max-w-2xl"><h2 className="text-xl font-semibold">Bagaimana data kamu digunakan?</h2>
+          <p className="mt-2 leading-6 text-slate-700">Medivue menggunakan keluhan yang kamu ceritakan untuk menyusun hasil cek gejala. Kamu bisa melihat dan menghapus hasilnya kapan saja di menu Riwayat.</p></div>
+        <Link href="/privasi" className="inline-flex min-h-11 shrink-0 items-center gap-2 font-semibold hover:underline md:ml-auto">Baca kebijakan privasi <ArrowRight size={17}/></Link>
+      </div>
+    </section>
+    <section id="faq" className={split}>
+      <div><p className={eyebrow}>FAQ</p><h2 className={heading}>Pertanyaan umum</h2></div>
+      <div className="divide-y divide-slate-200">{questions.map(([question,answer]) =>
+        <details key={question} className="group">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-4 font-semibold [&::-webkit-details-marker]:hidden">{question}<ChevronDown className="size-5 shrink-0 group-open:rotate-180"/></summary>
+          <p className="pb-5 leading-7 text-slate-600">{answer}</p>
+        </details>)}</div>
+    </section>
+    <section className="bg-[#193963] text-white">
+      <div className={wrap + ' flex flex-wrap items-center justify-between gap-6 py-12 sm:py-16'}>
+        <h2 className={heading}>Apa yang kamu rasakan hari ini?</h2>
+        <Link href={start} className="inline-flex min-h-13 items-center gap-3 rounded-full bg-[#def7ee] px-6 font-semibold text-[#193963] hover:bg-white">Mulai cek gejala <ArrowRight size={19}/></Link>
+      </div>
+    </section>
+  </div>;
 }

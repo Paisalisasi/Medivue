@@ -573,3 +573,21 @@ export function extractAuthErrorMessage(payload: unknown, fallback: string): str
     '';
   return msg.trim() || fallback;
 }
+
+// Only display known, localized errors. Provider messages are for internal use.
+export function publicAuthError(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== 'object' || !('code' in payload)) return fallback;
+  switch (payload.code) {
+    case 'same_password':
+      return 'Gunakan kata sandi yang berbeda dari sebelumnya.';
+    case 'weak_password':
+      return 'Pilih kata sandi yang lebih kuat dan sulit ditebak.';
+    case 'email_address_invalid':
+      return 'Periksa kembali alamat email yang kamu masukkan.';
+    case 'over_email_send_rate_limit':
+    case 'over_request_rate_limit':
+      return 'Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.';
+    default:
+      return fallback;
+  }
+}

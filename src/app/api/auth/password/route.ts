@@ -3,7 +3,7 @@ import { hasSuspiciousInjectionPattern, isValidPasswordInput } from '@/lib/auth/
 import {
   NO_STORE_HEADERS,
   checkAuthRateLimit,
-  extractAuthErrorMessage,
+  publicAuthError,
   getClientIp,
   getSupabaseAuthConfig,
   hashRateLimitKey,
@@ -33,7 +33,7 @@ export async function POST(request: Request) {
   const config = getSupabaseAuthConfig();
   if (!config) {
     return NextResponse.json(
-      { error: 'Konfigurasi autentikasi belum lengkap.' },
+      { error: 'Layanan akun sedang tidak tersedia. Coba lagi nanti.' },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
     const payload: unknown = await updateRes.json().catch(() => null);
     if (!updateRes.ok) {
       return NextResponse.json(
-        { error: extractAuthErrorMessage(payload, 'Gagal memperbarui kata sandi.') },
+        { error: publicAuthError(payload, 'Gagal memperbarui kata sandi.') },
         {
           status: updateRes.status >= 400 && updateRes.status < 500 ? updateRes.status : 400,
           headers: NO_STORE_HEADERS,

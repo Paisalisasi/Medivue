@@ -160,12 +160,8 @@ export default function DiaryList() {
       setUntil('');
       setMonth(null);
       setSeverity(2);
-    } catch (error) {
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'Catatan belum tersimpan. Periksa koneksi lalu coba lagi.'
-      );
+    } catch {
+      setErrorMessage('Catatan belum tersimpan. Periksa koneksi lalu coba lagi.');
     } finally {
       setIsSubmitting(false);
     }

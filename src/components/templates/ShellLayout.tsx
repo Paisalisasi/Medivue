@@ -62,7 +62,7 @@ export default function ShellLayout({ children }: { children: React.ReactNode })
         {!hideFooter && <Footer />}
       </div>
       {showBottomNav && <BottomNav />}
-      {!isAuthPage && <FAB />}
+      {!isAuthPage && pathname !== '/' && pathname !== '/privasi' && <FAB />}
     </>
   );
 }

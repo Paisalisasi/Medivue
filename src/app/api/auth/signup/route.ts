@@ -13,7 +13,7 @@ import {
   checkAuthRateLimit,
   computeExpiresAt,
   createPkcePair,
-  extractAuthErrorMessage,
+  publicAuthError,
   getClientIp,
   getSupabaseAuthConfig,
   hashRateLimitKey,
@@ -46,7 +46,7 @@ export async function POST(request: Request) {
   const config = getSupabaseAuthConfig();
   if (!config) {
     return NextResponse.json(
-      { error: 'Konfigurasi autentikasi belum lengkap.' },
+      { error: 'Layanan akun sedang tidak tersedia. Coba lagi nanti.' },
       { status: 500, headers: NO_STORE_HEADERS }
     );
   }
@@ -117,7 +117,7 @@ export async function POST(request: Request) {
     const payload: unknown = await signupRes.json().catch(() => null);
     if (!signupRes.ok) {
       return NextResponse.json(
-        { error: extractAuthErrorMessage(payload, 'Gagal mendaftar. Silakan coba lagi.') },
+        { error: publicAuthError(payload, 'Gagal mendaftar. Silakan coba lagi.') },
         {
           status: signupRes.status >= 400 && signupRes.status < 500 ? signupRes.status : 400,
           headers: NO_STORE_HEADERS,

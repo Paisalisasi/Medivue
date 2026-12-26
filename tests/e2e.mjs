@@ -40,12 +40,15 @@ async function run(width,qa) {
       console.log(path,res.status(),provider);
     }
   });
+  let chatBody;
   let sessionReads = 0;
   let resetRequests = 0;
   const db = {profiles:[],symptom_sessions:[],doctor_letters:[],diary_entries:[]};
   const rows = table=>qa ? qa.rows(table) : db[table];
   let logged = false, offlineChat=false, failDiary=true, failLogin=true, failSave=true;
   const user = qa ?? {id:'00000000-0000-4000-8000-000000000001',email:'dummy@example.test',user_metadata:{display_name:'Faisal QA'},created_at:new Date().toISOString()};
+  const formal = !qa && width === 1366;
+  if (formal) db.profiles.push({id:user.id,tone_pref:'formal',detail_pref:'detail'});
   const data = {urgencyLevel:'pantau_di_rumah',reasoning:'Test QA',nextSteps:['Test'],dangerSignsToWatch:['Test'],doctorSummary:{summary:'Ringkasan QA',threeQuestionsForDoctor:['Tes?']}};
   page.on('pageerror',e=>{errors.push(e.message); console.error(e.message)});
   if(qa) page.on('response', async response=>{
@@ -96,19 +99,56 @@ async function run(width,qa) {
     if(path==='/api/profile/avatar' && !qa)return route.fulfill({status:204});
     if(path==='/api/profile/avatar' && qa)return route.continue();
     if(path==='/api/triage')return json({success:true,data});
-    if(path==='/api/chat')return route.fulfill({body:'Balasan QA',contentType:'text/plain'});
+    if(path==='/api/chat'){
+      chatBody=req.postDataJSON();
+      return route.fulfill({body:'Balasan QA\n\nContoh: 1. Poin pertama. 2. Poin kedua. • Penutup',contentType:'text/plain'});
+    }
     if(path==='/api/chat/letter')return json({success:false},503);
     return json({},404);
   });
   const click = text=>page.getByText(text,{exact:true}).filter({visible:true}).first().click();
   const nav = name=>page.getByRole('navigation',{name:'Menu dashboard'}).getByRole('link',{name}).click();
   const check = async label=>{
+    if (!qa) {
+      assert.doesNotMatch(await page.locator('body').innerText(), /\b(?:gemini|supabase)\b/i, label);
+    }
     const overflow = await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
     if(overflow>1) console.log(await page.evaluate(()=>[...document.querySelectorAll('main *')].filter(n=>n.getBoundingClientRect().right>innerWidth).slice(0,8).map(n=>[n.tagName,n.className?.toString().slice(0,65),n.clientWidth])));
     if(overflow>1) errors.push(label+' overflow '+overflow);
 
   };
   try {
+    if (!qa) {
+      await page.goto('/');
+      await click('Sejak kemarin');
+      await page.getByText(/Sejak kemarin\. Seberapa/).waitFor();
+      assert.equal(await page.locator('a[href^="tel:"]').count(),0);
+      assert.equal(await page.locator('a[href="https://www.kemkes.go.id/id/layanan/psc-119"]').count(),2);
+      await check('landing');
+      if (width < 768) {
+        await page.getByLabel('Buka menu').click();
+        await page.keyboard.press('Escape');
+        await page.getByLabel('Buka menu').click();
+      }
+      await page.locator('header a[href="/#fitur"]:visible').click();
+      await page.waitForURL('**/#fitur');
+      await click('Mual');
+      await page.getByText('Sejak kapan kamu mengalami mual?').waitFor();
+      for (const name of ['Catatan harian','Riwayat','Surat dokter','Cek gejala']) {
+        await page.getByRole('button',{name, exact:true}).click();
+        assert.equal(await page.locator('#contoh h3').textContent(),name);
+        await check(name);
+      }
+      await page.locator('summary').first().click();
+      assert.equal(await page.locator('details[open]').count(),1);
+      await click('Baca kebijakan privasi');
+      await page.locator('article').waitFor();
+      await check('privacy');
+      assert.equal(await page.locator('a[href^="tel:"]').count(),0);
+      await click('Kembali ke beranda');
+      await page.locator('main a[href="/auth?redirect=/checkin"]').first().click();
+      await page.waitForURL('**/auth?redirect=/checkin');
+    }
     await page.goto('/dashboard');
     await page.getByPlaceholder('nama@email.com').fill(user.email);
     await page.getByPlaceholder('Kata sandi',{exact:true}).fill('DummyExample123!');
@@ -146,11 +186,27 @@ async function run(width,qa) {
     offlineChat=true;
     const escalation = !gemini && width===393;
     const patientNote='Saya sudah beristirahat selama 30 menit dan belum minum obat.';
+    if(!qa) {
+      await page.getByText(formal ? /Halo, Faisal\./ : /Hai, Faisal\./).waitFor();
+      await input.fill('Baris pertama');
+      await input.press('Shift+Enter');
+      await input.pressSequentially('Baris kedua');
+      assert.equal(await input.inputValue(),'Baris pertama\nBaris kedua');
+      assert.equal(chatBody,undefined);
+    }
     await input.fill(gemini ? patientNote+' Bisakah kamu merangkum kondisi saya?' : escalation ? 'Sekarang saya sulit bernapas.' : 'Pertanyaan QA');
     await input.press('Enter');
     if (gemini) {
       await page.locator('button:enabled').filter({hasText:'Coba sinkronkan'}).waitFor();
     } else await page.getByText('Balasan QA',{exact:true}).first().waitFor();
+    if(!qa){
+      assert.equal(chatBody.tonePreference,formal ? 'formal' : 'santai');
+      assert.equal(chatBody.detailPreference,formal ? 'detail' : 'ringkas');
+      assert(!JSON.stringify(chatBody).includes('Faisal'));
+      const first=await page.getByText('Poin pertama.',{exact:true}).boundingBox();
+      const second=await page.getByText('Poin kedua.',{exact:true}).boundingBox();
+      assert(second.y >= first.y + first.height);
+    }
     await page.getByText(/Chat baru tersimpan/).waitFor();
     assert(await page.getByRole('button',{name:/Akhiri/}).first().isDisabled());
     offlineChat=false;

@@ -79,3 +79,4 @@ export function getUrgencyMeta(level?: string | null): UrgencyDisplayMeta {
   }
   return URGENCY_META.pantau_di_rumah;
 }
+export const PSC_INFO_URL = 'https://www.kemkes.go.id/id/layanan/psc-119';

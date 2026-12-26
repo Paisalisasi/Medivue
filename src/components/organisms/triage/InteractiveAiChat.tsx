@@ -19,6 +19,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import DoctorLetterModal from './DoctorLetterModal';
+import { getDisplayName } from '@/lib/displayName';
 import UserAvatar from '@/components/organisms/profile/UserAvatar';
 import { Skeleton, SkeletonLines } from '@/components/atoms/Skeleton';
 import BreathingExercise from '@/components/organisms/calm/BreathingExercise';
@@ -77,7 +78,12 @@ function UrgencyIcon({ level }: { level: UrgencyLevel }) {
 }
 
 export default function InteractiveAiChat({ result: initial, formData, sessionId, createdAt, onReset, initialSync, history = [] }: Props) {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const preferences = profile && profile.id === user?.id ? profile : null;
+  const tone = preferences?.tone_pref ?? formData.tonePreference ?? 'santai';
+  const detail = preferences?.detail_pref ?? formData.detailPreference ?? 'ringkas';
+  const formal = tone === 'formal';
+  const name = getDisplayName(user, '').split(/\s+/)[0];
   const router = useRouter();
   const exitDialog = useRef<HTMLDialogElement>(null);
   const leaveChat = useChatBack(sessionId, exitDialog);
@@ -107,8 +113,9 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
   const [isLiveAI, setIsLiveAI] = useState<boolean | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'triase' | 'napas'>('triase');
 
+  const latestReply = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
 
 
@@ -138,41 +145,23 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
     };
   }, []);
 
-  const [messages, setMessages] = useState<Message[]>(() => {
-    const result = escalateChat(initial, history);
-    const meta = URGENCY_META[result.urgencyLevel];
-    const welcome = `Halo! Saya **Medivue AI Companion** 🌿
-
-Saya sudah menerima dan menganalisis keluhan **${formData.mainSymptom}** Anda (durasi: ${formData.duration || 'belum dicatat'}, intensitas: ${formData.severity || 'belum dicatat'}).
-
-**Hasil Penilaian Awal:** Status Anda — **${meta.label}**.
-${result.reasoning}
-
-**Langkah Awal yang Disarankan:**
-${result.nextSteps?.map((s, i) => `${i + 1}. ${s}`).join('\n')}
-
-${formData.bpjsPreference === 'ya' ? `**Panduan layanan BPJS Kesehatan untuk keluhanmu:**\n${getBpjsGuidance(result.urgencyLevel).map((step, index) => `${index + 1}. ${step}`).join('\n')}\n` : ''}
-
-${result.calmSupport?.message ? `💡 *${result.calmSupport.message}*` : ''}
-
-Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan konsultasi, pilih **Akhiri & Buat Surat Dokter**, lalu **Simpan & Selesai**.`;
-
-    return [
-      {
-        id: 'msg-init',
-        role: 'assistant',
-        content: welcome,
-        timestamp: new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      },
-      ...history,
-    ];
-  });
+  const [messages, setMessages] = useState<Message[]>(history);
   const result = escalateChat(initial, messages);
+  const welcome = result.urgencyLevel === 'darurat' ? result : initial;
+  const opening = {
+    id: 'msg-init', role: 'assistant' as const, content: '',
+    timestamp: new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  };
   const meta = URGENCY_META[result.urgencyLevel];
 
   useEffect(() => {
-    if (messages.length > 1 && followReply.current) {
-      messagesEndRef.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
+    if (messages.length > 0 && followReply.current) {
+      const reply = latestReply.current;
+      if (reply && reply.offsetHeight > (reply.parentElement?.clientHeight ?? 0) - 32) {
+        reply.scrollIntoView({ block: 'start', behavior: 'instant' });
+      } else {
+        messagesEndRef.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
+      }
     }
   }, [messages, isLoading, failedQuestion]);
 
@@ -180,7 +169,7 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
     if (!user) return;
     const current = ++revision.current;
     setSync('saving');
-    void persistChat(user.id, sessionId, conversation.slice(1)).then(status => {
+    void persistChat(user.id, sessionId, conversation).then(status => {
       if (current === revision.current) setSync(status);
     });
   };
@@ -214,7 +203,9 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
         body: JSON.stringify({
-          messages: conversationWindow(next.filter((m) => m.id !== 'msg-init')).map((m) => ({ role: m.role, content: m.content })),
+          tonePreference: tone,
+          detailPreference: detail,
+          messages: conversationWindow(next).map((m) => ({ role: m.role, content: m.content })),
           triageContext: {
             mainSymptom: formData.mainSymptom,
             duration: formData.duration,
@@ -386,12 +377,16 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
   };
 
   const renderContent = (content: string) => {
-    const lines = content.split('\n');
+    const lines = content
+      .replace(/\\n/g, '\n')
+      .replace(/[ \t]+(?=•\s)/g, '\n')
+      .replace(/([:!?.])[ \t]+(?=\d{1,2}[.)]\s+\S)/g, '$1\n')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean);
     return (
-      <div className="space-y-1.5 text-sm leading-relaxed">
-        {lines.map((line, idx) => {
-          const trimmed = line.replace(/\r$/, '').trim();
-          if (!trimmed) return <div key={idx} className="h-1.5" />;
+      <div className="space-y-3 text-[15px] leading-6">
+        {lines.map((trimmed, idx) => {
 
           // Garis pemisah: ---, ***, ___
           if (/^([-*_])\1{2,}$/.test(trimmed)) {
@@ -754,7 +749,7 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
         )}
 
         {/* ── Chat Messages Area ── */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6 space-y-4 bg-slate-50"
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6 space-y-6 bg-slate-50"
           onScroll={(event) => {
             const list = event.currentTarget;
             followReply.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -769,11 +764,12 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
             </span>
           </div>
 
-          {messages.map((msg) => {
+          {[opening, ...messages].map((msg) => {
             const isUser = msg.role === 'user';
             return (
               <div
                 key={msg.id}
+                ref={!isUser && msg === messages.at(-1) ? latestReply : undefined}
                 className={`flex items-end gap-2.5 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
               >
                 {/* Avatar */}
@@ -785,15 +781,35 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
 
                 {/* Bubble */}
                 <div
-                  className={`max-w-[80%] sm:max-w-[72%] rounded-2xl px-4 py-3 shadow-xs ${
+                  className={`min-w-0 max-w-[calc(100%-2.75rem)] [overflow-wrap:anywhere] sm:max-w-[min(78%,65ch)] rounded-2xl px-4 py-3 shadow-xs ${
                     isUser
-                      ? 'bg-brand-500 text-white rounded-br-sm'
+                      ? 'bg-brand-700 text-white rounded-br-sm'
                       : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
                   }`}
                 >
                   {isUser
-                    ? <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                    : renderContent(msg.content)
+                    ? <p className="whitespace-pre-wrap text-[15px] leading-6">{msg.content}</p>
+                    : msg.id !== 'msg-init' ? renderContent(msg.content) : (
+                      <div className="space-y-3 text-[15px] leading-6">
+                        <p>{formal ? 'Halo' : 'Hai'}{name && ', ' + name}. {formal ? 'Terima kasih sudah menyampaikan keluhan Anda.' : 'Makasih sudah cerita.'}</p>
+                        <p className="font-semibold text-brand-800">{URGENCY_META[welcome.urgencyLevel].label}</p>
+                        {renderContent(welcome.reasoning)}
+                        <p className="font-semibold">{formal ? 'Langkah yang bisa Anda lakukan' : 'Yang bisa kamu lakukan sekarang'}</p>
+                        <ol className="list-decimal space-y-2 pl-5 marker:font-semibold marker:text-brand-700">
+                          {welcome.nextSteps?.map((step, index) => <li key={index}>{step}</li>)}
+                        </ol>
+                        {welcome.calmSupport?.message && <p>{welcome.calmSupport.message}</p>}
+                        {formData.bpjsPreference === 'ya' && (
+                          <details open={detail === 'detail'}>
+                            <summary className="cursor-pointer font-semibold text-brand-700">Panduan BPJS Kesehatan</summary>
+                            <ol className="mt-2 list-decimal space-y-2 pl-5">
+                              {getBpjsGuidance(welcome.urgencyLevel).map(step => <li key={step}>{step}</li>)}
+                            </ol>
+                          </details>
+                        )}
+                        {welcome.urgencyLevel !== 'darurat' && <p>{formal ? 'Apa yang ingin Anda tanyakan?' : 'Ada yang masih bikin kamu khawatir?'}</p>}
+                      </div>
+                    )
                   }
                   {msg.id === 'msg-init' && formData.bpjsPreference === 'ya' && (
                     <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3 text-xs font-semibold text-brand-700">
@@ -869,15 +885,22 @@ Kamu bisa melanjutkan chat ini dari **Riwayat**. Untuk mendapatkan ringkasan kon
           className="border-t border-slate-200 bg-white px-4 py-3 shrink-0"
         >
           <div className="flex items-center gap-2">
-            <input
+            <textarea
               ref={inputRef}
+              rows={1}
+              aria-label="Tulis pesan"
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
               maxLength={4000}
-              type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               disabled={isGeneratingLetter}
-              placeholder="Tanyakan keluhan Anda (misal: boleh minum es? kapan harus periksa?)..."
-              className="flex-1 rounded-2xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:opacity-60 transition"
+              placeholder={formal ? 'Tanyakan keluhan Anda…' : 'Tanyakan keluhanmu di sini…'}
+              className="min-w-0 max-h-32 resize-none [field-sizing:content] flex-1 rounded-2xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-base text-slate-800 placeholder-slate-400 focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:opacity-60 transition"
             />
             <button
               type="submit"

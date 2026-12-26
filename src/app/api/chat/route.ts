@@ -6,7 +6,7 @@ import { getGeminiClient } from '@/lib/gemini/client';
 import { GEMINI_FAST_THINKING, MAX_CHAT_HISTORY } from '@/lib/gemini/config';
 import { parseModelJson, IncompleteModelResponse, withModelFallback } from '@/lib/gemini/models';
 import { conversationWindow, hasInstructions, instructionLike, inScopeReply, REDIRECT, validIntake } from '@/lib/gemini/guard';
-import { CHAT_POLICY } from '@/lib/gemini/prompts';
+import { chatPolicy } from '@/lib/gemini/prompts';
 import { checkAiAccess } from '@/lib/supabase/aiAccess';
 
 interface ChatMessage {
@@ -16,6 +16,8 @@ interface ChatMessage {
 
 interface ChatRequestBody {
   messages: ChatMessage[];
+  tonePreference?: 'santai' | 'formal';
+  detailPreference?: 'ringkas' | 'detail';
   triageContext?: {
     mainSymptom?: string;
     duration?: string;
@@ -172,7 +174,7 @@ export async function POST(request: Request) {
           const result = await client.models.generateContent({
             model, contents,
             config: {
-              systemInstruction: CHAT_POLICY, abortSignal: attempt,
+              systemInstruction: chatPolicy(body.tonePreference, body.detailPreference), abortSignal: attempt,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: 'object',
@@ -224,7 +226,7 @@ function toPlainText(text: string): string {
     .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1$2')
     .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, '$1$2')
     .replace(/\*{2,}/g, '')
-    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/^[ \t]*[-*][ \t]+/gm, '• ')
     .replace(/[ \t]+\n/g, '\n')
     .trim();
 }

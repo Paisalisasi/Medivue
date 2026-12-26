@@ -136,3 +136,7 @@
     radial-gradient(ellipse at 15% 15%, #e1f4f4 0%, transparent 55%),
     #eef3f4;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
