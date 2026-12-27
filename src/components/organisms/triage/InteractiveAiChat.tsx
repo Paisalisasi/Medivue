@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import DoctorLetterModal from './DoctorLetterModal';
 import { getDisplayName } from '@/lib/displayName';
+import { canAddressFirstReply, chatLines } from '@/lib/chatPresentation';
 import UserAvatar from '@/components/organisms/profile/UserAvatar';
 import { Skeleton, SkeletonLines } from '@/components/atoms/Skeleton';
 import BreathingExercise from '@/components/organisms/calm/BreathingExercise';
@@ -83,7 +84,7 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
   const tone = preferences?.tone_pref ?? formData.tonePreference ?? 'santai';
   const detail = preferences?.detail_pref ?? formData.detailPreference ?? 'ringkas';
   const formal = tone === 'formal';
-  const name = getDisplayName(user, '').split(/\s+/)[0];
+  const name = getDisplayName(user, '');
   const router = useRouter();
   const exitDialog = useRef<HTMLDialogElement>(null);
   const leaveChat = useChatBack(sessionId, exitDialog);
@@ -146,6 +147,7 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
   }, []);
 
   const [messages, setMessages] = useState<Message[]>(history);
+  const firstReply = messages.find(message => message.role === 'assistant');
   const result = escalateChat(initial, messages);
   const welcome = result.urgencyLevel === 'darurat' ? result : initial;
   const opening = {
@@ -376,14 +378,8 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
       });
   };
 
-  const renderContent = (content: string) => {
-    const lines = content
-      .replace(/\\n/g, '\n')
-      .replace(/[ \t]+(?=•\s)/g, '\n')
-      .replace(/([:!?.])[ \t]+(?=\d{1,2}[.)]\s+\S)/g, '$1\n')
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean);
+  const renderContent = (content: string, personalize = false) => {
+    const lines = chatLines(content);
     return (
       <div className="space-y-3 text-[15px] leading-6">
         {lines.map((trimmed, idx) => {
@@ -439,7 +435,17 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
             );
           }
 
-          return <p key={idx}>{renderInline(body, `p-${idx}`)}</p>;
+          const addressed = personalize && idx === 0 && canAddressFirstReply(body, name);
+          const label = body.length <= 60 && body.endsWith(':');
+          const warning = /^(segera (cari|ke|hubungi)|tanda bahaya|jika muncul|bila muncul)/i.test(body);
+          return (
+            <p key={idx} className={warning
+              ? 'rounded-xl border-l-4 border-amber-500 bg-amber-50 px-3 py-2 text-amber-950'
+              : label ? 'font-semibold text-brand-800' : undefined}>
+              {addressed && <strong className="font-semibold">{name}, </strong>}
+              {renderInline(addressed ? body[0].toLowerCase() + body.slice(1) : body, `p-${idx}`)}
+            </p>
+          );
         })}
       </div>
     );
@@ -789,16 +795,16 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
                 >
                   {isUser
                     ? <p className="whitespace-pre-wrap text-[15px] leading-6">{msg.content}</p>
-                    : msg.id !== 'msg-init' ? renderContent(msg.content) : (
+                    : msg.id !== 'msg-init' ? renderContent(msg.content, msg === firstReply && result.urgencyLevel !== 'darurat') : (
                       <div className="space-y-3 text-[15px] leading-6">
-                        <p>{formal ? 'Halo' : 'Hai'}{name && ', ' + name}. {formal ? 'Terima kasih sudah menyampaikan keluhan Anda.' : 'Makasih sudah cerita.'}</p>
+                        <p>{formal ? 'Halo' : 'Hai'}{name && <>, <strong>{name}</strong></>}{formal ? '.' : '!'}</p>
                         <p className="font-semibold text-brand-800">{URGENCY_META[welcome.urgencyLevel].label}</p>
                         {renderContent(welcome.reasoning)}
                         <p className="font-semibold">{formal ? 'Langkah yang bisa Anda lakukan' : 'Yang bisa kamu lakukan sekarang'}</p>
                         <ol className="list-decimal space-y-2 pl-5 marker:font-semibold marker:text-brand-700">
                           {welcome.nextSteps?.map((step, index) => <li key={index}>{step}</li>)}
                         </ol>
-                        {welcome.calmSupport?.message && <p>{welcome.calmSupport.message}</p>}
+                        {welcome.urgencyLevel === 'darurat' && welcome.calmSupport?.message && renderContent(welcome.calmSupport.message)}
                         {formData.bpjsPreference === 'ya' && (
                           <details open={detail === 'detail'}>
                             <summary className="cursor-pointer font-semibold text-brand-700">Panduan BPJS Kesehatan</summary>
@@ -807,7 +813,7 @@ export default function InteractiveAiChat({ result: initial, formData, sessionId
                             </ol>
                           </details>
                         )}
-                        {welcome.urgencyLevel !== 'darurat' && <p>{formal ? 'Apa yang ingin Anda tanyakan?' : 'Ada yang masih bikin kamu khawatir?'}</p>}
+                        {welcome.urgencyLevel !== 'darurat' && <p>{formal ? 'Apa yang ingin Anda tanyakan?' : 'Mau tanya lebih lanjut soal apa?'}</p>}
                       </div>
                     )
                   }
