@@ -13,6 +13,24 @@ function freshModels(){
 }
 const models = freshModels();
 
+test('pasted Gemini config preserves the key and removes env syntax',()=>{
+  const client = {};
+  const code = readFileSync('src/lib/gemini/client.ts','utf8');
+  new Function('exports','require',ts.transpile(code,{
+    module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,
+  }))(client,()=>({}));
+  for (const value of ['AQ.test', '  AQ.test\n', '"AQ.test"', "GEMINI_API_KEY='AQ.test'"]) {
+    assert.equal(client.normalizeGeminiKey(value),'AQ.test');
+  }
+});
+
+test('provider error logs omit credentials and prompt content',async t=>{
+  const warn = t.mock.method(console,'warn',()=>{});
+  const error = Object.assign(new Error('INVALID_ARGUMENT secret prompt API_KEY_INVALID'), {status:400});
+  await assert.rejects(freshModels().withModelFallback(new AbortController().signal,async()=>{throw error}),error);
+  assert.deepEqual(warn.mock.calls[0].arguments,['Gemini request rejected',{status:400,reason:'API_KEY_INVALID'}]);
+});
+
 test('SDK 503 switches model and deprioritizes the busy one on the next request',async()=>{
   const engine=freshModels();
   const calls=[];
@@ -132,6 +150,60 @@ test('untrusted metadata and unsafe output are rejected',()=>{
   assert(!guard.inScopeReply(''));
   assert(!guard.validIntake({duration:{}}));
   assert(!guard.validIntake({specialConditions:[1]}));
+  for (const anxietyBefore of [-1,0,1.5,6,'2',{}]) assert(!guard.validIntake({anxietyBefore}));
+  assert(guard.validIntake({anxietyBefore:5}));
+});
+
+function triageFixture(generateContent) {
+  const route = {};
+  const deps = {
+    'next/server': {NextResponse:Response},
+    '@/lib/gemini/models':freshModels(),
+    '@/lib/gemini/guard':guard,
+    '@/lib/gemini/config':{},
+    '@/lib/gemini/prompts':{buildTriagePrompt: JSON.stringify},
+    '@/lib/gemini/schemas':{},
+    '@/lib/gemini/client':{getGeminiClient:()=>({models:{generateContent}})},
+    '@/lib/rules/redFlags':{checkRedFlags:()=>({hasRedFlag:false})},
+    '@/lib/rules/safetyLayer':{validateAndEnforceSafety:x=>x},
+    '@/lib/doctorLetter':{intakeSummary:()=> 'summary'},
+    '@/lib/supabase/aiAccess':{checkAiAccess:async()=>null},
+  };
+  new Function('exports','require','process',ts.transpile(readFileSync('src/app/api/triage/route.ts','utf8'),{
+    module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,
+  }))(route,key=>deps[key],{env:{GEMINI_API_KEY:'dummy-local-test'}});
+  return ()=>route.POST(new Request('http://localhost/api/triage',{
+    method:'POST',body:JSON.stringify({mainSymptom:'test'}),
+  }));
+}
+
+test('triage retries truncated and incomplete results before returning a complete card',async()=>{
+  const limits=[];
+  const send=triageFixture(async ({config})=>{
+    limits.push(config.maxOutputTokens);
+    if (limits.length===1) return {candidates:[{finishReason:'MAX_TOKENS'}]};
+    return {text: JSON.stringify({
+      isHealthComplaint:true,urgencyLevel:'terjadwal',reasoning:'QA',
+      nextSteps:['QA'],commonCauses:[],dangerSignsToWatch:['QA'],
+      doctorSummary:{threeQuestionsForDoctor:['A','B','C']},
+      calmSupport:limits.length===2 ? undefined : {message:'QA',suggestBreathingExercise:false},
+    })};
+  });
+  const response=await send();
+  assert.equal(response.status,200);
+  assert.deepEqual(limits,[1800,3072,3072]);
+  assert.equal((await response.json()).data.calmSupport.message,'QA');
+});
+
+test('triage distinguishes quota from invalid credentials without exposing errors',async()=>{
+  for (const [status,expected] of [[429,/batas penggunaan/],[403,/pengelola/]]) {
+    const send=triageFixture(async()=>{throw Object.assign(new Error('secret provider text'),{status})});
+    const response=await send();
+    assert.equal(response.status,503);
+    const body=await response.text();
+    assert.match(body,expected);
+    assert.doesNotMatch(body,/secret provider text/);
+  }
 });
 
 test('a correction survives both client and server windows',()=>{
@@ -161,7 +233,7 @@ test('chat keeps client text out of policy and checks the entire reply before re
     'next/server': {NextResponse: Response},
     '@/lib/gemini/models': models,
     '@/lib/gemini/guard': guard,
-    '@/lib/gemini/prompts': {CHAT_POLICY:'trusted policy'},
+    '@/lib/gemini/prompts': {chatPolicy:()=> 'trusted policy'},
     '@/lib/gemini/config': {MAX_CHAT_HISTORY:12},
     '@/lib/supabase/aiAccess': {checkAiAccess:async()=>null},
     '@/lib/rules/redFlags': {checkRedFlags:({mainSymptom})=>mainSymptom.startsWith('urgent')

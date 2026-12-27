@@ -208,9 +208,15 @@ export async function saveDoctorLetter(userId: string, letter: DoctorLetterData,
   const current = await supabase.from('symptom_sessions').select('answers')
     .eq('user_id', userId).eq('id', session.id).single();
   if (current.error) throw current.error;
+  const answers: SessionRow['answers'] = current.data.answers;
+  if (answers.doctorLetter?.documentId === linked.documentId) return;
+  if (answers.chatClosed || answers.doctorLetter) throw new Error('Session already closed');
+  // Do not overwrite a newer chat or another tab's letter with a stale snapshot.
   const updated = await supabase.from('symptom_sessions')
-    .update({ answers: { ...current.data.answers, doctorLetter: linked } })
-    .eq('user_id', userId).eq('id', session.id).select('id').single();
+    .update({ answers: { ...answers, doctorLetter: linked } })
+    .eq('user_id', userId).eq('id', session.id)
+    .is('answers->chatClosed', null).is('answers->doctorLetter', null)
+    .is(`answers->chat->${answers.chat?.length ?? 0}`, null).select('id').single();
   if (updated.error) throw updated.error;
 }
 

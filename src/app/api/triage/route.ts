@@ -77,6 +77,7 @@ export async function POST(request: Request) {
       try {
         const client = getGeminiClient();
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(23_000)]);
+        let truncated = false;
         const data = await withModelFallback(signal, async (model, attempt) => {
           const response = await client.models.generateContent({
             model,
@@ -89,10 +90,11 @@ export async function POST(request: Request) {
               responseMimeType: 'application/json',
               responseSchema: TRIAGE_JSON_SCHEMA,
               temperature: 0.2, // Rendah untuk stabilitas & konsistensi medis
-              maxOutputTokens: 1800,
+              maxOutputTokens: truncated ? 3072 : 1800,
               thinkingConfig: GEMINI_FAST_THINKING,
             },
           });
+          if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') truncated = true;
           const parsed = parseModelJson(response);
           if (parsed?.isHealthComplaint === false) return null;
           if (parsed?.isHealthComplaint !== true) throw new IncompleteModelResponse();
@@ -101,6 +103,9 @@ export async function POST(request: Request) {
           const list = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(s => typeof s === 'string' && s.trim());
           if (!['darurat','segera','terjadwal','pantau_di_rumah'].includes(parsed?.urgencyLevel) ||
             typeof parsed.reasoning !== 'string' || !parsed.reasoning.trim() || !list(parsed.nextSteps) ||
+            !Array.isArray(parsed.commonCauses) || (parsed.commonCauses.length && !list(parsed.commonCauses)) ||
+            typeof parsed.calmSupport?.message !== 'string' || !parsed.calmSupport.message.trim() ||
+            typeof parsed.calmSupport.suggestBreathingExercise !== 'boolean' ||
             !list(parsed.dangerSignsToWatch) || !list(parsed.doctorSummary?.threeQuestionsForDoctor) ||
             parsed.doctorSummary.threeQuestionsForDoctor.length !== 3) throw new IncompleteModelResponse();
           return parsed as TriageResult;
@@ -108,10 +113,17 @@ export async function POST(request: Request) {
         if (!data) return NextResponse.json({error:INVALID_INTAKE}, {status:422});
         aiTriageResult = data;
       } catch (geminiError) {
+        const status = typeof geminiError === 'object' && geminiError && 'status' in geminiError
+          ? Number(geminiError.status) : 0;
         console.warn('Analisis AI belum tersedia', geminiError instanceof Error ? geminiError.name : 'ProviderError');
+        const error = [400, 401, 403, 404].includes(status)
+          ? 'Analisis belum tersedia. Layanan AI perlu diperiksa oleh pengelola. Jawabanmu masih di sini.'
+          : status === 429
+            ? 'Analisis belum tersedia karena batas penggunaan AI tercapai. Coba lagi nanti.'
+            : 'Analisis belum selesai. Jawabanmu masih tersimpan. Coba analisis lagi.';
         return NextResponse.json(
-          { error: 'Analisis belum selesai. Jawabanmu masih tersimpan. Coba analisis lagi.' },
-          { status: 503 }
+          { error },
+          { status: 503, headers: { 'Cache-Control': 'no-store' } }
         );
       }
     }

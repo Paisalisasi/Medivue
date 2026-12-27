@@ -25,7 +25,7 @@ import type { UserProfile } from '@/types/user';
 import { INVALID_INTAKE } from '@/lib/gemini/guard';
 import { BPJS_OPTIONS } from '@/lib/bpjs';
 import { saveHealthSession } from '@/lib/supabase/records';
-import { authenticatedFetch } from '@/lib/supabase/authenticatedFetch';
+import { authenticatedFetch, SessionExpiredError } from '@/lib/supabase/authenticatedFetch';
 
 type Stage = 'questions' | 'review';
 
@@ -205,7 +205,7 @@ export default function StepChat() {
       <Link className="text-center underline" href="/dashboard">Kembali ke beranda</Link>
     </section>
   );
-  return <CheckinForm startNew={params.get('new') === '1'} />;
+  return <CheckinForm key={user?.id} startNew={params.get('new') === '1'} />;
 }
 
 function CheckinForm({ startNew }: { startNew: boolean }) {
@@ -264,6 +264,11 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
   };
 
   const toggleAccompanying = (symptom: string) => {
+    const selected = formData.accompanyingSymptoms ?? [];
+    if (symptom !== NO_ACCOMPANYING && !selected.includes(symptom) && selected.length >= 50) {
+      setErrorMessage('Maksimal 50 gejala penyerta. Hapus satu untuk menambah gejala lain.');
+      return;
+    }
     if (symptom === NO_ACCOMPANYING) setAccompanyingInput('');
     setErrorMessage(null);
     setFormData((previous) => {
@@ -285,6 +290,11 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
   const addCustomAccompanying = () => {
     const value = accompanyingInput.trim();
     if (!value) return;
+    const selected = formData.accompanyingSymptoms ?? [];
+    if (value !== NO_ACCOMPANYING && !selected.includes(value) && selected.length >= 50) {
+      setErrorMessage('Maksimal 50 gejala penyerta. Hapus satu untuk menambah gejala lain.');
+      return false;
+    }
     setErrorMessage(null);
     if (value === NO_ACCOMPANYING) {
       updateForm({ accompanyingSymptoms: [NO_ACCOMPANYING] });
@@ -331,7 +341,7 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
     }
     if (stepIndex === 3) {
       const custom = accompanyingInput.trim();
-      if (custom) addCustomAccompanying();
+      if (custom && addCustomAccompanying() === false) return;
     }
 
     if (stepIndex === TOTAL_STEPS - 1 && !formData.bpjsPreference) {
@@ -394,6 +404,14 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
       });
 
+      if (response.status === 401) {
+        setShowAuthPrompt(true);
+        return;
+      }
+      if (response.status === 429) {
+        setErrorMessage('Terlalu banyak permintaan. Tunggu satu menit lalu coba lagi.');
+        return;
+      }
       const json = await response.json();
       if (response.status === 422) {
         setErrorMessage(INVALID_INTAKE);
@@ -437,7 +455,11 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
       }
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
-        setErrorMessage(error instanceof Error && error.message.startsWith('Analisis belum selesai')
+        if (error instanceof SessionExpiredError) {
+          setShowAuthPrompt(true);
+          return;
+        }
+        setErrorMessage(error instanceof Error && error.message.startsWith('Analisis belum ')
           ? error.message
           : 'Hasil belum bisa ditampilkan. Jawabanmu masih di sini. Coba analisis lagi.');
       }
@@ -603,7 +625,7 @@ function CheckinForm({ startNew }: { startNew: boolean }) {
                     ))}
                   </div>
                   <div className="mt-5 flex gap-2">
-                    <input className={styles.input} aria-label="Gejala lain" value={accompanyingInput}
+                    <input className={styles.input} aria-label="Gejala lain" maxLength={4000} value={accompanyingInput}
                       placeholder="Gejala lain (opsional)" onChange={event => setAccompanyingInput(event.target.value)}
                       onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) addCustomAccompanying(); }} />
                     <button aria-label="Tambahkan gejala" disabled={!accompanyingInput.trim()} onClick={addCustomAccompanying}

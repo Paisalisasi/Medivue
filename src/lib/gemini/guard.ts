@@ -18,6 +18,8 @@ export function inScopeReply(value: unknown): value is string {
 export function validIntake(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string,unknown>;
+  if (v.anxietyBefore != null && (typeof v.anxietyBefore !== 'number' ||
+    !Number.isInteger(v.anxietyBefore) || v.anxietyBefore < 1 || v.anxietyBefore > 5)) return false;
   if (['mainSymptom','duration','severity','ageRange','tonePreference','detailPreference','bpjsPreference','urgencyLevel','reasoning'].some(key =>
     v[key] != null && (typeof v[key] !== 'string' || v[key].length > 4000))) return false;
   return ['accompanyingSymptoms','specialConditions','nextSteps','dangerSignsToWatch'].every(key => {

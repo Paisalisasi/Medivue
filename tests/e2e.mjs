@@ -46,6 +46,7 @@ async function run(width,qa) {
   const db = {profiles:[],symptom_sessions:[],doctor_letters:[],diary_entries:[]};
   const rows = table=>qa ? qa.rows(table) : db[table];
   let logged = false, offlineChat=false, failDiary=true, failLogin=true, failSave=true;
+  let failAnalysis = !qa && width === 375;
   const user = qa ?? {id:'00000000-0000-4000-8000-000000000001',email:'dummy@example.test',user_metadata:{display_name:'Faisal QA'},created_at:new Date().toISOString()};
   const formal = !qa && width === 1366;
   if (formal) db.profiles.push({id:user.id,tone_pref:'formal',detail_pref:'detail'});
@@ -98,6 +99,10 @@ async function run(width,qa) {
     if(gemini && ['/api/triage','/api/chat','/api/chat/letter'].includes(path))return route.continue();
     if(path==='/api/profile/avatar' && !qa)return route.fulfill({status:204});
     if(path==='/api/profile/avatar' && qa)return route.continue();
+    if(path==='/api/triage' && failAnalysis){
+      failAnalysis=false;
+      return json({error:'Analisis belum tersedia. Coba lagi nanti.'},503);
+    }
     if(path==='/api/triage')return json({success:true,data});
     if(path==='/api/chat'){
       chatBody=req.postDataJSON();
@@ -181,6 +186,12 @@ async function run(width,qa) {
     await click('Tinjau jawaban');
     const inserted = qa && page.waitForResponse(r=>r.request().method()==='POST' && r.url().includes('/rest/v1/symptom_sessions'));
     await click('Analisis sekarang');
+    if (!qa && width === 375) {
+      await page.getByText('Analisis belum tersedia. Coba lagi nanti.').waitFor();
+      assert.equal(db.symptom_sessions.length,0);
+      await page.reload();
+      await click('Analisis sekarang');
+    }
     const input=page.getByPlaceholder(/Tanyakan keluhan/);
     if(qa) assert((await inserted).ok());
     offlineChat=true;
